@@ -476,7 +476,7 @@ pub fn manifest_entries(man str) str {
 
 /// Commit the manifest (truncate+write of the small commit point).
 pub fn manifest_store(rev int, next_seq int, events_array str) bool {
-    var mk bool = fs.mkdir_all(events_dir())
+    var mk bool = fs_mkdir(events_dir())
     if !mk {
         return false
     }
@@ -587,7 +587,7 @@ pub fn identity_tombstones(ident str) str {
 }
 
 pub fn identity_store(gen str, rev_high int, seq_high int, tombstones str) bool {
-    var mk bool = fs.mkdir_all(store_dir())
+    var mk bool = fs_mkdir(store_dir())
     if !mk {
         return false
     }
@@ -847,7 +847,7 @@ fn recover_scan(ident str) str {
 /// silently hidden (spec delta states this).
 fn recover_migrate(man str) str {
     var raw str = fs.read_text(manifest_path())
-    var mk bool = fs.mkdir_all(store_dir())
+    var mk bool = fs_mkdir(store_dir())
     if !mk {
         return ""
     }
@@ -993,7 +993,7 @@ pub fn event_read(file str) str {
 }
 
 pub fn event_write(id str, rev int, event_json str) bool {
-    var mk bool = fs.mkdir_all(events_dir())
+    var mk bool = fs_mkdir(events_dir())
     if !mk {
         return false
     }
@@ -1063,6 +1063,18 @@ fn write_confirmed(p str, c str) bool {
     return fs.read_text(p) == c
 }
 
+fn fs_exists(p str) bool {
+    if fs.exists(p) {
+        return true
+    }
+    return false
+}
+
+fn fs_mkdir(p str) bool {
+    fs.mkdir_all(p)
+    return fs.is_dir(p)
+}
+
 fn delete_confirmed(p str) bool {
     if fs.is_dir(p) {
         return false
@@ -1071,5 +1083,5 @@ fn delete_confirmed(p str) bool {
         return true
     }
     fs.delete(p)
-    return !fs.exists(p)
+    return !fs_exists(p)
 }

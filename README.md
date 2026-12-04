@@ -22,6 +22,7 @@ auto run -r vm  # VM 原生窗口（同一 rust 后端 17821）
 - 基本能力验收（隔离数据目录，双端）：`python tests/basic/verify_basic.py --profile vue`
   与 `--profile vm`（需 tests/node_modules：`cd tests && pnpm install`）。
 - 恢复身份验收（002，双端）：`python tests/basic/verify_recovery_identity.py --profile vue|vm`。
+- ACE 包面验收（PLAN-064 `AC-A16`）：`python tests/ace_acceptance.py -v`。
 
 共享 StyleKit 已固定在 `vendor/stylekit`，无需相邻 auto-lang 示例目录。
 

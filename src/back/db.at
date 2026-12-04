@@ -162,12 +162,14 @@ pub fn status() StoreStatus {
             corrupt = json.as_int(json.get(sv, "corrupt"))
             rev = json.as_int(json.get(sv, "max_rev"))
         }
-        var r0 StoreStatus = StoreStatus { ok: true, data_dir: repository.data_root(), rev: rev, count: cnt, corrupt_count: corrupt, test_mode: test_mode(), recovery_state: "unproven", generation: "", err: "" }
+        var droot0 str = repository.data_root()
+        var r0 StoreStatus = StoreStatus { ok: true, data_dir: droot0, rev: rev, count: cnt, corrupt_count: corrupt, test_mode: test_mode(), recovery_state: "unproven", generation: "", err: "" }
         return r0
     }
     var man str = repository.manifest_load()
     if state == "" || man == "" {
-        var r1 StoreStatus = StoreStatus { ok: false, data_dir: repository.data_root(), rev: 0, count: 0, corrupt_count: 0, test_mode: test_mode(), recovery_state: "", generation: "", err: "storage_unwritable" }
+        var droot1 str = repository.data_root()
+        var r1 StoreStatus = StoreStatus { ok: false, data_dir: droot1, rev: 0, count: 0, corrupt_count: 0, test_mode: test_mode(), recovery_state: "", generation: "", err: "storage_unwritable" }
         return r1
     }
     var ident str = repository.identity_load()
@@ -176,13 +178,17 @@ pub fn status() StoreStatus {
     var corrupt2 int = 0
     var i int = 0
     while i < cnt2 {
-        var doc str = repository.event_read(repository.entry_file(entries, i))
+        var ef str = repository.entry_file(entries, i)
+        var doc str = repository.event_read(ef)
         if doc == "" {
             corrupt2 = corrupt2 + 1
         }
         i = i + 1
     }
-    var r2 StoreStatus = StoreStatus { ok: true, data_dir: repository.data_root(), rev: repository.manifest_rev(man), count: cnt2, corrupt_count: corrupt2, test_mode: test_mode(), recovery_state: "ok", generation: repository.identity_generation(ident), err: "" }
+    var droot2 str = repository.data_root()
+    var rev2 int = repository.manifest_rev(man)
+    var gen2 str = repository.identity_generation(ident)
+    var r2 StoreStatus = StoreStatus { ok: true, data_dir: droot2, rev: rev2, count: cnt2, corrupt_count: corrupt2, test_mode: test_mode(), recovery_state: "ok", generation: gen2, err: "" }
     return r2
 }
 
@@ -197,6 +203,8 @@ fn cal_event_of(doc str) CalEvent {
     var it = json.parse(doc)
     var ev_start str = json.as_string(json.get(it, "start"))
     var ev_end str = json.as_string(json.get(it, "end"))
+    var symd int = repository.date_ymd_at(ev_start, 0)
+    var eymd int = repository.date_ymd_at(ev_end, 0)
     var r CalEvent = CalEvent {
         id: json.as_string(json.get(it, "id")),
         title: json.as_string(json.get(it, "title")),
@@ -205,8 +213,8 @@ fn cal_event_of(doc str) CalEvent {
         notes: json.as_string(json.get(it, "notes")),
         created_offset_min: json.as_int(json.get(it, "created_offset_min")),
         created_epoch_ms: json.as_string(json.get(it, "created_epoch_ms")),
-        start_ymd: repository.date_ymd_at(ev_start, 0),
-        end_ymd: repository.date_ymd_at(ev_end, 0)
+        start_ymd: symd,
+        end_ymd: eymd
     }
     return r
 }
@@ -280,7 +288,9 @@ pub fn event_create(title str, start str, end str, notes str) EventResult {
         return event_err("storage_unwritable", rev_old)
     }
     var entries str = repository.manifest_entries(man)
-    var rebuilt str = repository.array_append(entries, repository.entry_json(id, repository.event_file_name(id, rev_new), rev_new))
+    var efn str = repository.event_file_name(id, rev_new)
+    var ej str = repository.entry_json(id, efn, rev_new)
+    var rebuilt str = repository.array_append(entries, ej)
     var stored bool = repository.manifest_store(rev_new, seq + 1, rebuilt)
     if !stored {
         return event_err("storage_unwritable", rev_old)
@@ -325,7 +335,8 @@ pub fn event_update(id str, expected_rev int, title str, start str, end str, not
     if k < 0 {
         return event_err("not_found", rev_old)
     }
-    var doc_old str = repository.event_read(repository.entry_file(entries, k))
+    var ef_old str = repository.entry_file(entries, k)
+    var doc_old str = repository.event_read(ef_old)
     if doc_old == "" {
         return event_err("not_found", rev_old)
     }
@@ -339,12 +350,16 @@ pub fn event_update(id str, expected_rev int, title str, start str, end str, not
     var ident str = repository.identity_load()
     var gen str = repository.identity_generation(ident)
     var tombs str = repository.identity_tombstones(ident)
-    var cred bool = repository.identity_store(gen, rev_new, repository.identity_seq_high(ident), tombs)
+    var seq_hi_u int = repository.identity_seq_high(ident)
+    var cred bool = repository.identity_store(gen, rev_new, seq_hi_u, tombs)
     if !cred {
         return event_err("storage_unwritable", rev_old)
     }
-    var entries_new str = repository.array_with(entries, k, repository.entry_json(id, repository.event_file_name(id, rev_new), rev_new))
-    var stored bool = repository.manifest_store(rev_new, repository.manifest_next_seq(man), entries_new)
+    var efn str = repository.event_file_name(id, rev_new)
+    var ej str = repository.entry_json(id, efn, rev_new)
+    var entries_new str = repository.array_with(entries, k, ej)
+    var next_seq_u int = repository.manifest_next_seq(man)
+    var stored bool = repository.manifest_store(rev_new, next_seq_u, entries_new)
     if !stored {
         return event_err("storage_unwritable", rev_old)
     }
@@ -379,7 +394,8 @@ pub fn event_delete(id str, expected_rev int) EventResult {
     var gen str = repository.identity_generation(ident)
     var tombs str = repository.identity_tombstones(ident)
     var tombs2 str = repository.array_append(tombs, json.encode(id))
-    var intent bool = repository.identity_store(gen, rev_old, repository.identity_seq_high(ident), tombs2)
+    var seq_hi_d int = repository.identity_seq_high(ident)
+    var intent bool = repository.identity_store(gen, rev_old, seq_hi_d, tombs2)
     if !intent {
         return event_err("storage_unwritable", rev_old)
     }
@@ -389,13 +405,14 @@ pub fn event_delete(id str, expected_rev int) EventResult {
     }
     var rev_new int = rev_old + 1
     var entries_new str = repository.array_without(entries, k)
-    var stored bool = repository.manifest_store(rev_new, repository.manifest_next_seq(man), entries_new)
+    var next_seq_d int = repository.manifest_next_seq(man)
+    var stored bool = repository.manifest_store(rev_new, next_seq_d, entries_new)
     if !stored {
         return event_err("storage_unwritable", rev_old)
     }
     // watermark catches up with the now-visible rev (best-effort: the next
     // recover repairs lazily via the max() rule)
-    var keep bool = repository.identity_store(gen, rev_new, repository.identity_seq_high(ident), tombs2)
+    var keep bool = repository.identity_store(gen, rev_new, seq_hi_d, tombs2)
     return ok_result(rev_new, "{}")
 }
 
@@ -427,7 +444,8 @@ pub fn events_list(from_date str, to_date str) EventsList {
         var cnt0 int = repository.entries_count(entries)
         var i0 int = 0
         while i0 < cnt0 {
-            var doc0 str = repository.event_read(repository.entry_file(entries, i0))
+            var ef0 str = repository.entry_file(entries, i0)
+            var doc0 str = repository.event_read(ef0)
             if doc0 != "" {
                 var ev0 = cal_event_of(doc0)
                 if repository.range_overlaps(ev0.start, ev0.end, from_date, to_date) {
@@ -446,11 +464,15 @@ pub fn events_list(from_date str, to_date str) EventsList {
     }
     var ident str = repository.identity_load()
     if !repository.is_valid_date(from_date) {
-        var r4 EventsList = EventsList { ok: false, err_code: "invalid_request", rev: repository.manifest_rev(man), count: 0, corrupt_count: 0, recovery_state: "ok", generation: repository.identity_generation(ident), events: none }
+        var rev4 int = repository.manifest_rev(man)
+        var gen4 str = repository.identity_generation(ident)
+        var r4 EventsList = EventsList { ok: false, err_code: "invalid_request", rev: rev4, count: 0, corrupt_count: 0, recovery_state: "ok", generation: gen4, events: none }
         return r4
     }
     if !repository.is_valid_date(to_date) {
-        var r5 EventsList = EventsList { ok: false, err_code: "invalid_request", rev: repository.manifest_rev(man), count: 0, corrupt_count: 0, recovery_state: "ok", generation: repository.identity_generation(ident), events: none }
+        var rev5 int = repository.manifest_rev(man)
+        var gen5 str = repository.identity_generation(ident)
+        var r5 EventsList = EventsList { ok: false, err_code: "invalid_request", rev: rev5, count: 0, corrupt_count: 0, recovery_state: "ok", generation: gen5, events: none }
         return r5
     }
     var entries2 str = repository.manifest_entries(man)
@@ -459,7 +481,8 @@ pub fn events_list(from_date str, to_date str) EventsList {
     var corrupt2 int = 0
     var i int = 0
     while i < cnt {
-        var doc str = repository.event_read(repository.entry_file(entries2, i))
+        var ef2 str = repository.entry_file(entries2, i)
+        var doc str = repository.event_read(ef2)
         if doc == "" {
             corrupt2 = corrupt2 + 1
         } else {
@@ -470,7 +493,9 @@ pub fn events_list(from_date str, to_date str) EventsList {
         }
         i = i + 1
     }
-    var r6 EventsList = EventsList { ok: true, err_code: "", rev: repository.manifest_rev(man), count: out.len(), corrupt_count: corrupt2, recovery_state: "ok", generation: repository.identity_generation(ident), events: out }
+    var rev6 int = repository.manifest_rev(man)
+    var gen6 str = repository.identity_generation(ident)
+    var r6 EventsList = EventsList { ok: true, err_code: "", rev: rev6, count: out.len(), corrupt_count: corrupt2, recovery_state: "ok", generation: gen6, events: out }
     return r6
 }
 
@@ -495,8 +520,7 @@ pub fn cal_wi_result_of(js str) CalWorkItemsResult {
     var n int = json.len(arr)
     var i int = 0
     while i < n {
-        var el = json.get_at(arr, i)
-        var el_js str = json.encode(el)
+        var el_js str = json.encode(json.get_at(arr, i))
         items.push(cal_wi_item_of(el_js))
         i = i + 1
     }

@@ -18,9 +18,8 @@
 //   - start_ymd/end_ymd (backend-computed ints) enable day-marker math with
 //     pure int comparisons on both UI tracks.
 
-use back.api: now, events_list, event_create, event_update, event_delete, cal_wi_day, cal_wi_create, cal_wi_set_done, cal_wi_reschedule
+use back.api: now, events_list, event_create, event_update, event_delete, cal_wi_day, cal_wi_create, cal_wi_set_done, cal_wi_reschedule, CalWorkItemView
 use workitemsfp.fp_schedule_tasks_panel: FpScheduleTaskRow
-use types: CalWorkItemView
 
 fn cal_parse_digits(s str, start int, count int) int {
     let digits = "0123456789"
