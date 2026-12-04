@@ -63,11 +63,33 @@ pub type StoreStatus = {
     err: str
 }
 
+/// AutoTodo 工作项代理视图（TODO-009）
+pub type CalWorkItemView = {
+    id: int
+    kind: str
+    title: str
+    status: str
+    due_date: str
+    rev: int
+    recurrence: str
+}
+
+pub type CalWorkItemsResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    replayed: bool
+    current_rev: int
+    item: CalWorkItemView
+    items: []CalWorkItemView
+}
+
 // ═══════════════════════════════════════════════════════════
 // Endpoints (service layer = same-name fns in db.at)
 // ═══════════════════════════════════════════════════════════
 
 use db
+use work_items_proxy
 
 /// Clock authority: real host local date/time (or test-mode injection).
 #[api(method = "GET", path = "/api/v1/now")]
@@ -113,4 +135,92 @@ pub fn event_delete(id str, expected_rev int) EventResult {
 #[api(method = "POST", path = "/api/v1/test/setup")]
 pub fn test_setup(data_dir str) str {
     return db.test_setup(data_dir)
+}
+
+// ═══════════════════════════════════════════════════════════
+// TODO-009：Work Items FeaturePack 代理端点（Calendar → AutoTodo）
+// ═══════════════════════════════════════════════════════════
+
+#[api(method = "POST", path = "/api/v1/work-items/day")]
+pub fn cal_wi_day(date str) CalWorkItemsResult {
+    var prep_js str = work_items_proxy.wi_prepare("day", date, "", 0, false, 0, "")
+    var prep = json.parse(prep_js)
+    if json.encode(json.get(prep, "ready")) != "true" {
+        return db.cal_wi_result_of(json.as_string(json.get(prep, "err_json")))
+    }
+    var hurl str = json.as_string(json.get(prep, "health_url"))
+    var hraw str = http.post_bearer(hurl, "{}", "")
+    var hsc int = http.last_status()
+    var herr str = work_items_proxy.wi_check_health(hraw, hsc)
+    if herr != "" {
+        return db.cal_wi_result_of(herr)
+    }
+    var url str = json.as_string(json.get(prep, "url"))
+    var payload str = json.as_string(json.get(prep, "payload"))
+    var raw str = http.post_bearer(url, payload, "")
+    var sc int = http.last_status()
+    return db.cal_wi_result_of(work_items_proxy.wi_finish(raw, sc))
+}
+
+#[api(method = "POST", path = "/api/v1/work-items/create")]
+pub fn cal_wi_create(date str, title str, operation_id str) CalWorkItemsResult {
+    var prep_js str = work_items_proxy.wi_prepare("create", date, title, 0, false, 0, operation_id)
+    var prep = json.parse(prep_js)
+    if json.encode(json.get(prep, "ready")) != "true" {
+        return db.cal_wi_result_of(json.as_string(json.get(prep, "err_json")))
+    }
+    var hurl str = json.as_string(json.get(prep, "health_url"))
+    var hraw str = http.post_bearer(hurl, "{}", "")
+    var hsc int = http.last_status()
+    var herr str = work_items_proxy.wi_check_health(hraw, hsc)
+    if herr != "" {
+        return db.cal_wi_result_of(herr)
+    }
+    var url str = json.as_string(json.get(prep, "url"))
+    var payload str = json.as_string(json.get(prep, "payload"))
+    var raw str = http.post_bearer(url, payload, "")
+    var sc int = http.last_status()
+    return db.cal_wi_result_of(work_items_proxy.wi_finish(raw, sc))
+}
+
+#[api(method = "POST", path = "/api/v1/work-items/set-done")]
+pub fn cal_wi_set_done(item_id int, done bool, expected_rev int, operation_id str) CalWorkItemsResult {
+    var prep_js str = work_items_proxy.wi_prepare("set_done", "", "", item_id, done, expected_rev, operation_id)
+    var prep = json.parse(prep_js)
+    if json.encode(json.get(prep, "ready")) != "true" {
+        return db.cal_wi_result_of(json.as_string(json.get(prep, "err_json")))
+    }
+    var hurl str = json.as_string(json.get(prep, "health_url"))
+    var hraw str = http.post_bearer(hurl, "{}", "")
+    var hsc int = http.last_status()
+    var herr str = work_items_proxy.wi_check_health(hraw, hsc)
+    if herr != "" {
+        return db.cal_wi_result_of(herr)
+    }
+    var url str = json.as_string(json.get(prep, "url"))
+    var payload str = json.as_string(json.get(prep, "payload"))
+    var raw str = http.post_bearer(url, payload, "")
+    var sc int = http.last_status()
+    return db.cal_wi_result_of(work_items_proxy.wi_finish(raw, sc))
+}
+
+#[api(method = "POST", path = "/api/v1/work-items/reschedule")]
+pub fn cal_wi_reschedule(item_id int, due_date str, expected_rev int, operation_id str) CalWorkItemsResult {
+    var prep_js str = work_items_proxy.wi_prepare("reschedule", due_date, "", item_id, false, expected_rev, operation_id)
+    var prep = json.parse(prep_js)
+    if json.encode(json.get(prep, "ready")) != "true" {
+        return db.cal_wi_result_of(json.as_string(json.get(prep, "err_json")))
+    }
+    var hurl str = json.as_string(json.get(prep, "health_url"))
+    var hraw str = http.post_bearer(hurl, "{}", "")
+    var hsc int = http.last_status()
+    var herr str = work_items_proxy.wi_check_health(hraw, hsc)
+    if herr != "" {
+        return db.cal_wi_result_of(herr)
+    }
+    var url str = json.as_string(json.get(prep, "url"))
+    var payload str = json.as_string(json.get(prep, "payload"))
+    var raw str = http.post_bearer(url, payload, "")
+    var sc int = http.last_status()
+    return db.cal_wi_result_of(work_items_proxy.wi_finish(raw, sc))
 }

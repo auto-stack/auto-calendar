@@ -16,3 +16,23 @@ type CalEvent {
     start_ymd int
     end_ymd int
 }
+
+type CalWorkItemView {
+    id int
+    kind str
+    title str
+    status str
+    due_date str
+    rev int
+    recurrence str
+}
+
+type CalWorkItemsResult {
+    ok bool
+    err_code str
+    err_detail str
+    replayed bool
+    current_rev int
+    item CalWorkItemView
+    items []CalWorkItemView
+}

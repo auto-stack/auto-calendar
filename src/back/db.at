@@ -27,6 +27,8 @@ use api: EventResult
 use api: EventsList
 use api: NowInfo
 use api: StoreStatus
+use api: CalWorkItemView
+use api: CalWorkItemsResult
 
 use repository
 
@@ -470,4 +472,45 @@ pub fn events_list(from_date str, to_date str) EventsList {
     }
     var r6 EventsList = EventsList { ok: true, err_code: "", rev: repository.manifest_rev(man), count: out.len(), corrupt_count: corrupt2, recovery_state: "ok", generation: repository.identity_generation(ident), events: out }
     return r6
+}
+
+fn cal_wi_item_of(js str) CalWorkItemView {
+    var it = json.parse(js)
+    var v CalWorkItemView = CalWorkItemView {
+        id: json.as_int(json.get(it, "id")),
+        kind: json.as_string(json.get(it, "kind")),
+        title: json.as_string(json.get(it, "title")),
+        status: json.as_string(json.get(it, "status")),
+        due_date: json.as_string(json.get(it, "due_date")),
+        rev: json.as_int(json.get(it, "rev")),
+        recurrence: json.as_string(json.get(it, "recurrence")),
+    }
+    return v
+}
+
+pub fn cal_wi_result_of(js str) CalWorkItemsResult {
+    var it = json.parse(js)
+    var items List<CalWorkItemView> = List<CalWorkItemView>.new([])
+    var arr = json.get(it, "items")
+    var n int = json.len(arr)
+    var i int = 0
+    while i < n {
+        var el = json.get_at(arr, i)
+        var el_js str = json.encode(el)
+        items.push(cal_wi_item_of(el_js))
+        i = i + 1
+    }
+    var ok_s str = json.encode(json.get(it, "ok"))
+    var rep_s str = json.encode(json.get(it, "replayed"))
+    var item_js str = json.encode(json.get(it, "item"))
+    var r CalWorkItemsResult = CalWorkItemsResult {
+        ok: ok_s == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        replayed: rep_s == "true",
+        current_rev: json.as_int(json.get(it, "current_rev")),
+        item: cal_wi_item_of(item_js),
+        items: items,
+    }
+    return r
 }

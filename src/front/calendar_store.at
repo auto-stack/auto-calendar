@@ -18,7 +18,62 @@
 //   - start_ymd/end_ymd (backend-computed ints) enable day-marker math with
 //     pure int comparisons on both UI tracks.
 
-use back.api: now, events_list, event_create, event_update, event_delete
+use back.api: now, events_list, event_create, event_update, event_delete, cal_wi_day, cal_wi_create, cal_wi_set_done, cal_wi_reschedule
+use workitemsfp.fp_schedule_tasks_panel: FpScheduleTaskRow
+use types: CalWorkItemView
+
+fn cal_parse_digits(s str, start int, count int) int {
+    let digits = "0123456789"
+    var acc = 0
+    var i = start
+    let end = start + count
+    while i < end {
+        let ch = s.char_at(i)
+        var k = 0
+        while k < 10 {
+            if ch == digits.char_at(k) {
+                acc = acc * 10 + k
+            }
+            k = k + 1
+        }
+        i = i + 1
+    }
+    return acc
+}
+
+fn map_wi_rows(items []CalWorkItemView) []FpScheduleTaskRow {
+    var out []FpScheduleTaskRow = []
+    for it in items {
+        let done_flag = it.status == "done"
+        var st_label = "待办"
+        if it.status == "doing" {
+            st_label = "进行中"
+        }
+        if done_flag {
+            st_label = "已完成"
+        }
+        var rec_label = ""
+        if it.recurrence == "daily" {
+            rec_label = "每日"
+        } else if it.recurrence == "weekly" {
+            rec_label = "每周"
+        } else if it.recurrence == "monthly" {
+            rec_label = "每月"
+        }
+        out.push(FpScheduleTaskRow {
+            id: it.id,
+            id_label: f"#${it.id}",
+            title: it.title,
+            due_date: it.due_date,
+            status: it.status,
+            status_label: st_label,
+            recurrence_label: rec_label,
+            rev: it.rev,
+            is_done: done_flag,
+        })
+    }
+    return out
+}
 
 store CalendarStore {
     model {
@@ -50,6 +105,11 @@ store CalendarStore {
         var dark_mode bool = false
         var accent_color str = "indigo"
         var show_settings bool = false
+        var wi_tasks []FpScheduleTaskRow = []
+        var wi_draft_title str = ""
+        var wi_loading bool = false
+        var wi_error str = ""
+        var wi_op_seq int = 0
     }
 
     msg {
@@ -75,6 +135,11 @@ store CalendarStore {
         SetTheme(str),
         SetAccent(str),
         ToggleSettings,
+        WiDraftEdit(str),
+        WiCreate,
+        WiToggleDone(int),
+        WiRescheduleNextDay(int),
+        WiRetry,
     }
 
     on {
@@ -105,7 +170,7 @@ store CalendarStore {
         .Init -> {
             .dark_mode = false
             .accent_color = "indigo"
-            var n = now()
+            var n = now().await
             if n.ok {
                 .today = n.date
                 .today_ymd = n.year * 10000 + n.month * 100 + n.day
@@ -122,7 +187,7 @@ store CalendarStore {
             }
             var first = .FmtDate(.year, .month, 1)
             var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-            var lst = events_list(first, last)
+            var lst = events_list(first, last).await
             if lst.ok {
                 .month_events = lst.events
                 .store_rev = lst.rev
@@ -131,9 +196,18 @@ store CalendarStore {
             } else {
                 .store_err = lst.err_code
             }
-            var day = events_list(.selected_date, .selected_date)
+            var day = events_list(.selected_date, .selected_date).await
             if day.ok {
                 .day_events = day.events
+            }
+            .wi_loading = true
+            var wr = cal_wi_day(.selected_date).await
+            .wi_loading = false
+            if wr.ok {
+                .wi_tasks = map_wi_rows(wr.items)
+                .wi_error = ""
+            } else {
+                .wi_error = if wr.err_detail != "" { wr.err_detail } else { wr.err_code }
             }
         }
 
@@ -143,7 +217,7 @@ store CalendarStore {
             .month = total % 12 + 1
             var first = .FmtDate(.year, .month, 1)
             var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-            var lst = events_list(first, last)
+            var lst = events_list(first, last).await
             if lst.ok {
                 .month_events = lst.events
                 .store_rev = lst.rev
@@ -161,7 +235,7 @@ store CalendarStore {
             .month = total % 12 + 1
             var first = .FmtDate(.year, .month, 1)
             var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-            var lst = events_list(first, last)
+            var lst = events_list(first, last).await
             if lst.ok {
                 .month_events = lst.events
                 .store_rev = lst.rev
@@ -174,7 +248,7 @@ store CalendarStore {
         }
 
         .Today -> {
-            var n = now()
+            var n = now().await
             if n.ok {
                 .today = n.date
                 .today_ymd = n.year * 10000 + n.month * 100 + n.day
@@ -191,7 +265,7 @@ store CalendarStore {
             }
             var first = .FmtDate(.year, .month, 1)
             var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-            var lst = events_list(first, last)
+            var lst = events_list(first, last).await
             if lst.ok {
                 .month_events = lst.events
                 .store_rev = lst.rev
@@ -200,16 +274,25 @@ store CalendarStore {
             } else {
                 .store_err = lst.err_code
             }
-            var day = events_list(.selected_date, .selected_date)
+            var day = events_list(.selected_date, .selected_date).await
             if day.ok {
                 .day_events = day.events
+            }
+            .wi_loading = true
+            var wr = cal_wi_day(.selected_date).await
+            .wi_loading = false
+            if wr.ok {
+                .wi_tasks = map_wi_rows(wr.items)
+                .wi_error = ""
+            } else {
+                .wi_error = if wr.err_detail != "" { wr.err_detail } else { wr.err_code }
             }
         }
 
         .SelectDay(date, day_ymd) -> {
             .selected_date = date
             .selected_ymd = day_ymd
-            var day = events_list(date, date)
+            var day = events_list(date, date).await
             if day.ok {
                 .day_events = day.events
                 .store_rev = day.rev
@@ -219,10 +302,19 @@ store CalendarStore {
             } else {
                 .store_err = day.err_code
             }
+            .wi_loading = true
+            var wr = cal_wi_day(date).await
+            .wi_loading = false
+            if wr.ok {
+                .wi_tasks = map_wi_rows(wr.items)
+                .wi_error = ""
+            } else {
+                .wi_error = if wr.err_detail != "" { wr.err_detail } else { wr.err_code }
+            }
         }
 
         .CreateEvent(title, start, end, notes) -> {
-            var r = event_create(title, start, end, notes)
+            var r = event_create(title, start, end, notes).await
             .store_err = r.err_code
             if r.err_code == "recovery_unproven" {
                 .recovery_state = "unproven"
@@ -231,14 +323,14 @@ store CalendarStore {
                 .store_rev = r.rev
                 var first = .FmtDate(.year, .month, 1)
                 var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-                var lst = events_list(first, last)
+                var lst = events_list(first, last).await
                 if lst.ok {
                     .month_events = lst.events
                     .store_rev = lst.rev
                     .recovery_state = lst.recovery_state
                     .generation = lst.generation
                 }
-                var day = events_list(.selected_date, .selected_date)
+                var day = events_list(.selected_date, .selected_date).await
                 if day.ok {
                     .day_events = day.events
                 }
@@ -246,7 +338,7 @@ store CalendarStore {
         }
 
         .UpdateEvent(id, expected_rev, title, start, end, notes) -> {
-            var r = event_update(id, expected_rev, title, start, end, notes)
+            var r = event_update(id, expected_rev, title, start, end, notes).await
             .store_err = r.err_code
             if r.err_code == "recovery_unproven" {
                 .recovery_state = "unproven"
@@ -255,14 +347,14 @@ store CalendarStore {
                 .store_rev = r.rev
                 var first = .FmtDate(.year, .month, 1)
                 var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-                var lst = events_list(first, last)
+                var lst = events_list(first, last).await
                 if lst.ok {
                     .month_events = lst.events
                     .store_rev = lst.rev
                     .recovery_state = lst.recovery_state
                     .generation = lst.generation
                 }
-                var day = events_list(.selected_date, .selected_date)
+                var day = events_list(.selected_date, .selected_date).await
                 if day.ok {
                     .day_events = day.events
                 }
@@ -270,7 +362,7 @@ store CalendarStore {
         }
 
         .DeleteEvent(id, expected_rev) -> {
-            var r = event_delete(id, expected_rev)
+            var r = event_delete(id, expected_rev).await
             .store_err = r.err_code
             if r.err_code == "recovery_unproven" {
                 .recovery_state = "unproven"
@@ -279,14 +371,14 @@ store CalendarStore {
                 .store_rev = r.rev
                 var first = .FmtDate(.year, .month, 1)
                 var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-                var lst = events_list(first, last)
+                var lst = events_list(first, last).await
                 if lst.ok {
                     .month_events = lst.events
                     .store_rev = lst.rev
                     .recovery_state = lst.recovery_state
                     .generation = lst.generation
                 }
-                var day = events_list(.selected_date, .selected_date)
+                var day = events_list(.selected_date, .selected_date).await
                 if day.ok {
                     .day_events = day.events
                 }
@@ -343,7 +435,7 @@ store CalendarStore {
 
         .SaveForm -> {
             if .form_mode == "edit" {
-                var r = event_update(.form_id, .form_rev, .f_title, .f_start, .f_end, .f_notes)
+                var r = event_update(.form_id, .form_rev, .f_title, .f_start, .f_end, .f_notes).await
                 .store_err = r.err_code
                 if r.err_code == "recovery_unproven" {
                     .recovery_state = "unproven"
@@ -353,7 +445,7 @@ store CalendarStore {
                     .form_open = false
                 }
             } else {
-                var r = event_create(.f_title, .f_start, .f_end, .f_notes)
+                var r = event_create(.f_title, .f_start, .f_end, .f_notes).await
                 .store_err = r.err_code
                 if r.err_code == "recovery_unproven" {
                     .recovery_state = "unproven"
@@ -366,14 +458,14 @@ store CalendarStore {
             if .form_open == false {
                 var first = .FmtDate(.year, .month, 1)
                 var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-                var lst = events_list(first, last)
+                var lst = events_list(first, last).await
                 if lst.ok {
                     .month_events = lst.events
                     .store_rev = lst.rev
                     .recovery_state = lst.recovery_state
                     .generation = lst.generation
                 }
-                var day = events_list(.selected_date, .selected_date)
+                var day = events_list(.selected_date, .selected_date).await
                 if day.ok {
                     .day_events = day.events
                 }
@@ -399,6 +491,121 @@ store CalendarStore {
 
         .ToggleSettings -> {
             .show_settings = !.show_settings
+        }
+
+        .WiDraftEdit(v) -> {
+            .wi_draft_title = v
+        }
+
+        .WiCreate -> {
+            if .wi_draft_title == "" {
+                return
+            }
+            .wi_op_seq = .wi_op_seq + 1
+            let op_id = f"cal-cr-${.wi_op_seq}"
+            .wi_loading = true
+            var cr = cal_wi_create(.selected_date, .wi_draft_title, op_id).await
+            if cr.ok {
+                .wi_draft_title = ""
+                var wr = cal_wi_day(.selected_date).await
+                .wi_loading = false
+                if wr.ok {
+                    .wi_tasks = map_wi_rows(wr.items)
+                    .wi_error = ""
+                } else {
+                    .wi_error = if wr.err_detail != "" { wr.err_detail } else { wr.err_code }
+                }
+            } else {
+                .wi_loading = false
+                .wi_error = if cr.err_detail != "" { cr.err_detail } else { cr.err_code }
+            }
+        }
+
+        .WiToggleDone(item_id) -> {
+            var cur_rev = 0
+            var cur_done = false
+            for tk in .wi_tasks {
+                if tk.id == item_id {
+                    cur_rev = tk.rev
+                    cur_done = tk.is_done
+                }
+            }
+            .wi_op_seq = .wi_op_seq + 1
+            let op_id = f"cal-dn-${.wi_op_seq}"
+            .wi_loading = true
+            var sr = cal_wi_set_done(item_id, !cur_done, cur_rev, op_id).await
+            if sr.ok {
+                var wr = cal_wi_day(.selected_date).await
+                .wi_loading = false
+                if wr.ok {
+                    .wi_tasks = map_wi_rows(wr.items)
+                    .wi_error = ""
+                } else {
+                    .wi_error = if wr.err_detail != "" { wr.err_detail } else { wr.err_code }
+                }
+            } else {
+                .wi_loading = false
+                .wi_error = if sr.err_detail != "" { sr.err_detail } else { sr.err_code }
+            }
+        }
+
+        .WiRescheduleNextDay(item_id) -> {
+            var cur_rev = 0
+            var cur_due = ""
+            for tk in .wi_tasks {
+                if tk.id == item_id {
+                    cur_rev = tk.rev
+                    cur_due = tk.due_date
+                }
+            }
+            if cur_due == "" {
+                cur_due = .selected_date
+            }
+            var next_due = cur_due
+            if cur_due.len() >= 10 {
+                let yy = cal_parse_digits(cur_due, 0, 4)
+                let mm = cal_parse_digits(cur_due, 5, 2)
+                let dd = cal_parse_digits(cur_due, 8, 2)
+                if yy > 0 && mm >= 1 && mm <= 12 && dd >= 1 {
+                    let dim = .DaysInMonth(yy, mm)
+                    if dd < dim {
+                        next_due = .FmtDate(yy, mm, dd + 1)
+                    } else if mm < 12 {
+                        next_due = .FmtDate(yy, mm + 1, 1)
+                    } else {
+                        next_due = .FmtDate(yy + 1, 1, 1)
+                    }
+                }
+            }
+            .wi_op_seq = .wi_op_seq + 1
+            let op_id = f"cal-rs-${.wi_op_seq}"
+            .wi_loading = true
+            var rr = cal_wi_reschedule(item_id, next_due, cur_rev, op_id).await
+            if rr.ok {
+                var wr = cal_wi_day(.selected_date).await
+                .wi_loading = false
+                if wr.ok {
+                    .wi_tasks = map_wi_rows(wr.items)
+                    .wi_error = ""
+                } else {
+                    .wi_error = if wr.err_detail != "" { wr.err_detail } else { wr.err_code }
+                }
+            } else {
+                .wi_loading = false
+                .wi_error = if rr.err_detail != "" { rr.err_detail } else { rr.err_code }
+            }
+        }
+
+        .WiRetry -> {
+            .wi_loading = true
+            var wr = cal_wi_day(.selected_date).await
+            .wi_loading = false
+            if wr.ok {
+                .wi_tasks = map_wi_rows(wr.items)
+                .wi_error = ""
+            } else {
+                .wi_error = if wr.err_detail != "" { wr.err_detail } else { wr.err_code }
+            }
         }
     }
 }

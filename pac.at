@@ -27,6 +27,10 @@ dep stylekit {
 dep themes {
     path: "vendor/themes"
 }
+
+dep workitemsfp {
+    path: "../auto-todo/src/front/components"
+}
 # CALENDAR-001 T-01: split-mode backend (rust service) probed on 17821.
 api: "rust"
 front_port: 17820

@@ -1,5 +1,6 @@
 use calendar_store: CalendarStore
 use calendar_util: build_month_grid, month_name
+use workitemsfp.fp_schedule_tasks_panel: FpScheduleTasksPanel, FpScheduleTaskRow
 // PLAN-056 T-02：官方主题包主题名导入（031 合同消费面——`dep themes` 声明
 // 使包可解析，本 use 把包内 pub 主题收进收集链；无此行 themes 树不注册，
 // design.theme/follow 宿主候选都会在 C-11 未注册拒绝）。
@@ -32,6 +33,11 @@ widget App {
         CancelForm,
         SaveForm,
         DeleteEvent(str, int),
+        WiDraftEdit(str),
+        WiCreate,
+        WiToggleDone(int),
+        WiRescheduleNextDay(int),
+        WiRetry,
     }
 
     model {
@@ -261,6 +267,19 @@ widget App {
                             }
                         }
                     }
+
+                    FpScheduleTasksPanel (
+                        date_label: .store.selected_date,
+                        draft_title: .store.wi_draft_title,
+                        tasks: .store.wi_tasks,
+                        loading: .store.wi_loading,
+                        error_msg: .store.wi_error,
+                        on_draft_edit: .WiDraftEdit,
+                        on_create: .WiCreate,
+                        on_toggle_done: .WiToggleDone,
+                        on_reschedule_next_day: .WiRescheduleNextDay,
+                        on_retry: .WiRetry,
+                    )
                 }
 
                 // Settings popup (015-notes style)
@@ -415,6 +434,26 @@ widget App {
 
         .DeleteEvent(id, expected_rev) -> {
             store.DeleteEvent(id, expected_rev)
+        }
+
+        .WiDraftEdit(v) -> {
+            store.WiDraftEdit(v)
+        }
+
+        .WiCreate -> {
+            store.WiCreate()
+        }
+
+        .WiToggleDone(item_id) -> {
+            store.WiToggleDone(item_id)
+        }
+
+        .WiRescheduleNextDay(item_id) -> {
+            store.WiRescheduleNextDay(item_id)
+        }
+
+        .WiRetry -> {
+            store.WiRetry()
         }
     }
 }
