@@ -1,6 +1,6 @@
 # Spec：AutoCalendar WorkItems 嵌入式日程面板（TODO-009 SD-02）
 
-> 状态：drafting（待 `TODO-009` 复审后晋升 `canonical`）
+> 状态：canonical（由 [TODO-009](../../../auto-todo/docs/plans/archived/009-calendar-work-items-featurepack.md) 交付与归档；`auto-calendar` `74e04bdd052c62ff16dea09ff51407490a856341`、`auto-todo` `5d77e9a0beb65d43d258f291d4f723cc9be371ab`）。
 > 更新：2026-12-05 · 本规范补充 [basic-capabilities.md](basic-capabilities.md) 与 [recovery-identity.md](recovery-identity.md)。
 
 ## 1. 接入定位与依赖

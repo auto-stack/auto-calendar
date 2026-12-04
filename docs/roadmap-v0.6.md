@@ -6,7 +6,7 @@
 |---|---|---|
 | 基础 | [001首轮能力](plans/archived/001-local-events.md) | 001已交付归档/r2、7/7，真实今日和单次事件保持墙钟合同；F-5已由002关闭。 |
 | 已完成 | [CALENDAR-002：恢复后版本凭据与删除保全](plans/archived/002-recovery-revision-and-deletion.md) | 已交付归档/r1（2026-11-02）：恢复身份v2（水位/墓碑/拒写保全/v1迁移）生效，终审两轮通过，四门族全绿。 |
-| 已完成 | [TODO-009：日程 FeaturePack 扩展与 AutoCalendar 联动](../../auto-todo/docs/plans/009-calendar-work-items-featurepack.md) | 接入 `workitemsfp 0.2.0` (`FpScheduleTasksPanel`) 与服务端代理（`/api/v1/work-items/*`），fail-closed 隔离本地事件，API/Vue/VM 与 001/002 回归全绿；规范见 [work-items-panel.md](specs/calendar/work-items-panel.md)。 |
+| 已完成 | [TODO-009：日程 FeaturePack 扩展与 AutoCalendar 联动](../../auto-todo/docs/plans/archived/009-calendar-work-items-featurepack.md) | 接入 `workitemsfp 0.2.0` (`FpScheduleTasksPanel`) 与服务端代理（`/api/v1/work-items/*`），fail-closed 隔离本地事件，API/Vue/VM 与 001/002 回归全绿；规范见 [work-items-panel.md](specs/calendar/work-items-panel.md)。 |
 | 当前优先 | AutoOS统一装配 | 另立统一OS计划，接收各app单独验证/推送的精确提交（002移交项见归档计划§10）；本轮不改pin |
 | 之后 | Linux支持 | WAIT_DISTRO_M1，等Nix＋COSMIC发行版基础；不阻塞本app本机任务 |
 
