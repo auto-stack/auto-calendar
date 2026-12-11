@@ -6,8 +6,8 @@
 // local before return — `return TypeName { ... }` directly does not parse
 // (T-02 probe), and bare `{ ... }` does not transpile (T-01 probe).
 //
-// Clock: backend-authoritative (T-01 frozen model). host = shell.exec →
-// PowerShell emitting {"date","time","epoch","off"} json (invariant culture);
+// The backend reads local date, time, epoch milliseconds and UTC offset
+// from a single host clock sample.
 // test mode (AUTO_CALENDAR_TEST_MODE=1) substitutes AUTO_CALENDAR_FAKE_DATE /
 // AUTO_CALENDAR_FAKE_TIME ("HH:mm") / AUTO_CALENDAR_FAKE_OFFSET_MIN (default
 // 0 = UTC, explicit test semantics) so both UI tracks verify against an
@@ -54,16 +54,8 @@ fn now_err(err str) NowInfo {
     return r1
 }
 
-/// Real host clock: powershell invariant json — no .at-side string surgery.
 fn host_clock_json() str {
-    var ps str = "powershell -NoProfile -EncodedCommand JABuAD0AWwBEAGEAdABlAFQAaQBtAGUATwBmAGYAcwBlAHQAXQA6ADoATgBvAHcAOwAgAEAAewBkAGEAdABlAD0AJABuAC4AVABvAFMAdAByAGkAbgBnACgAJwB5AHkAeQB5AC0ATQBNAC0AZABkACcAKQA7ACAAdABpAG0AZQA9ACQAbgAuAFQAbwBTAHQAcgBpAG4AZwAoACcASABIADoAbQBtACcAKQA7ACAAZQBwAG8AYwBoAD0AWwBzAHQAcgBpAG4AZwBdACQAbgAuAFQAbwBVAG4AaQB4AFQAaQBtAGUATQBpAGwAbABpAHMAZQBjAG8AbgBkAHMAKAApADsAIABvAGYAZgA9AFsAVABpAG0AZQBaAG8AbgBlAEkAbgBmAG8AXQA6ADoATABvAGMAYQBsAC4ARwBlAHQAVQB0AGMATwBmAGYAcwBlAHQAKAAkAG4AKQAuAFQAbwB0AGEAbABNAGkAbgB1AHQAZQBzAH0AIAB8ACAAQwBvAG4AdgBlAHIAdABUAG8ALQBKAHMAbwBuACAALQBDAG8AbQBwAHIAZQBzAHMA"
-    var raw str = shell.exec(ps, 10000)
-    var env_var = json.parse(raw)
-    var code int = json.as_int(json.get(env_var, "exit_code"))
-    if code != 0 {
-        return ""
-    }
-    return json.as_string(json.get(env_var, "stdout")).trim()
+    return time.local_clock_json()
 }
 
 /// Test-mode clock json from explicit date/time/offset env vars (no parsing).

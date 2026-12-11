@@ -63,7 +63,7 @@ pub fn is_leap(year int) bool {
 }
 
 pub fn days_in_month(year int, month int) int {
-    let dim [12]int = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    let dim List<int> = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
     if month == 2 && is_leap(year) {
         return 29
     }

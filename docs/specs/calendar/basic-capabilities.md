@@ -50,7 +50,7 @@
   （auto-lang 内嵌 a2r_std facade 缺 `time` 模块；生成 workspace 无 chrono/chrono-tz
   注入面）。缺口 owner：auto-lang；关闭后内部换实现、本合同不变，届时可升级为
   时刻级拒绝。
-- 后端时钟实现当前走 `shell.exec` → PowerShell（Windows）；Linux 等发行版基础
+- Windows 后端从宿主时钟读取本地日期、时间、Unix 毫秒和 UTC 偏移。Linux 等发行版基础
   完成后按其门档另验。
 
 ## 4. 存储、失败与恢复合同（SD-02 → CALENDAR-002 修订为 v2；细则见 recovery-identity.md）
