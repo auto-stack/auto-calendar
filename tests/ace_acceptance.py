@@ -122,14 +122,14 @@ class AutoCalendarAceAcceptanceTest(unittest.TestCase):
             proc1, ev1 = run_ace_calendar(
                 data_dir,
                 script=(
-                    "50:clickmsg:0:PrevMonth,"
-                    "70:clickmsg:0:PrevMonth,"
-                    "90:clickmsg:0:NextMonth,"
-                    "110:clickmsg:0:NextMonth,"
-                    "130:clickmsg:0:OpenCreate,"
-                    "160:type:0:46:Leap Planning,"
-                    "180:type:0:49:Check leap day,"
-                    "200:clickmsg:0:SaveForm"
+                    "50:await-click:0:PrevMonth,"
+                    "70:await-click:0:PrevMonth,"
+                    "90:await-click:0:NextMonth,"
+                    "110:await-click:0:NextMonth,"
+                    "130:await-click:0:OpenCreate,"
+                    "160:await-type:0:FormTitle:Leap Planning,"
+                    "180:await-type:0:FormNotes:Check leap day,"
+                    "200:await-click:0:SaveForm"
                 ),
                 hold_ms=12000,
             )
@@ -156,15 +156,15 @@ class AutoCalendarAceAcceptanceTest(unittest.TestCase):
 
             # 2. Reopen same AUTO_CALENDAR_DATA with 2 instances, edit on instance 0,
             #    and navigate instance 1 across year boundary (2024-02 -> 2023-12)
-            #    (the 1 event card adds 2 buttons before the modal, shifting FormTitle from 46 -> 48)
+            #    Wait for the edit form bindings after the event card has loaded.
             proc2, ev2 = run_ace_calendar(
                 data_dir,
                 script=(
-                    "50:clickmsg:0:OpenEdit,"
-                    "80:type:0:48:Leap Planning Updated,"
-                    "110:clickmsg:0:SaveForm,"
-                    "130:clickmsg:1:PrevMonth,"
-                    "150:clickmsg:1:PrevMonth"
+                    "50:await-click:0:OpenEdit,"
+                    "80:await-type:0:FormTitle:Leap Planning Updated,"
+                    "110:await-click:0:SaveForm,"
+                    "130:await-click:1:PrevMonth,"
+                    "150:await-click:1:PrevMonth"
                 ),
                 hold_ms=12000,
                 instances=2,
@@ -189,7 +189,7 @@ class AutoCalendarAceAcceptanceTest(unittest.TestCase):
             # 3. Reopen to verify update persisted, then delete
             proc3, ev3 = run_ace_calendar(
                 data_dir,
-                script="80:clickmsg:0:DeleteEvent",
+                script="80:await-click:0:DeleteEvent",
                 hold_ms=10000,
             )
             combined3 = proc3.stdout + "\n" + proc3.stderr
