@@ -216,15 +216,17 @@ class AutoCalendarAceAcceptanceTest(unittest.TestCase):
             data_dir = pathlib.Path(tmp) / "data"
             data_dir.mkdir(parents=True, exist_ok=True)
 
+            # Await each binding and previous request before reopening the form.
+            # The first save also refreshes the month and changes control indices.
             # 1. Seed one valid event + attempt invalid empty-title create
             proc1, ev1 = run_ace_calendar(
                 data_dir,
                 script=(
-                    "50:clickmsg:0:OpenCreate,"
-                    "80:type:0:46:Keep Me,"
-                    "100:clickmsg:0:SaveForm,"
-                    "130:clickmsg:0:OpenCreate,"
-                    "150:clickmsg:0:SaveForm"
+                    "50:await-click:0:OpenCreate,"
+                    "80:await-type:0:FormTitle:Keep Me,"
+                    "100:await-click:0:SaveForm,"
+                    "130:await-click:0:OpenCreate,"
+                    "150:await-click:0:SaveForm"
                 ),
                 hold_ms=10000,
             )
@@ -253,9 +255,9 @@ class AutoCalendarAceAcceptanceTest(unittest.TestCase):
             proc2, ev2 = run_ace_calendar(
                 data_dir,
                 script=(
-                    "50:clickmsg:0:OpenCreate,"
-                    "80:type:0:48:Blocked Write,"
-                    "110:clickmsg:0:SaveForm"
+                    "50:await-click:0:OpenCreate,"
+                    "80:await-type:0:FormTitle:Blocked Write,"
+                    "110:await-click:0:SaveForm"
                 ),
                 hold_ms=10000,
             )
