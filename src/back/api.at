@@ -30,6 +30,40 @@ pub type CalEvent = {
     created_epoch_ms: str
     start_ymd: int
     end_ymd: int
+    all_day: bool
+    category: str
+    location: str
+    recurrence: str
+    recurrence_until: str
+    reminder_min: int
+    series_start: str
+    series_end: str
+    is_occurrence: bool
+}
+
+pub type CalPreferences = {
+    ok: bool
+    err_code: str
+    week_start: str
+    default_view: str
+    show_week_numbers: bool
+    dark_mode: bool
+    accent_color: str
+}
+
+pub type IcsResult = {
+    ok: bool
+    err_code: str
+    count: int
+    ics: str
+}
+
+pub type IcsImportResult = {
+    ok: bool
+    err_code: str
+    imported: int
+    skipped: int
+    rev: int
 }
 
 pub type EventResult = {
@@ -135,6 +169,54 @@ pub fn event_delete(id str, expected_rev int) EventResult {
 #[api(method = "POST", path = "/api/v1/test/setup")]
 pub fn test_setup(data_dir str) str {
     return db.test_setup(data_dir)
+}
+
+// ═══════════════════════════════════════════════════════════
+// CALENDAR-004: Daily-use rich CRUD, search, preferences, ICS
+// (Additive endpoints only — zero breaking change to v1 routes)
+// ═══════════════════════════════════════════════════════════
+
+/// Create an event with rich daily-use attributes (all-day, category,
+/// location, recurrence, recurrence_until, reminder_min).
+#[api(method = "POST", path = "/api/v1/events/create-rich")]
+pub fn event_create_rich(title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int) EventResult {
+    return db.event_create_rich(title, start, end, notes, all_day, category, location, recurrence, recurrence_until, reminder_min)
+}
+
+/// Update an event with rich daily-use attributes (optimistic lock expected_rev).
+#[api(method = "POST", path = "/api/v1/events/update-rich")]
+pub fn event_update_rich(id str, expected_rev int, title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int) EventResult {
+    return db.event_update_rich(id, expected_rev, title, start, end, notes, all_day, category, location, recurrence, recurrence_until, reminder_min)
+}
+
+/// Global keyword + category search across all stored events.
+#[api(method = "GET", path = "/api/v1/events/search")]
+pub fn events_search(query str, category str) EventsList {
+    return db.events_search(query, category)
+}
+
+/// Read persisted user calendar preferences (week start, default view, etc.).
+#[api(method = "GET", path = "/api/v1/preferences")]
+pub fn prefs_get() CalPreferences {
+    return db.prefs_get()
+}
+
+/// Save user calendar preferences (independent of event store revision).
+#[api(method = "POST", path = "/api/v1/preferences")]
+pub fn prefs_save(week_start str, default_view str, show_week_numbers bool, dark_mode bool, accent_color str) CalPreferences {
+    return db.prefs_save(week_start, default_view, show_week_numbers, dark_mode, accent_color)
+}
+
+/// Export all persisted events to RFC 5545 iCalendar (.ics) text.
+#[api(method = "GET", path = "/api/v1/export/ics")]
+pub fn export_ics() IcsResult {
+    return db.export_ics()
+}
+
+/// Import VEVENT blocks from RFC 5545 iCalendar (.ics) text into the store.
+#[api(method = "POST", path = "/api/v1/import/ics")]
+pub fn import_ics(ics_text str) IcsImportResult {
+    return db.import_ics(ics_text)
 }
 
 // ═══════════════════════════════════════════════════════════

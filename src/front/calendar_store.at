@@ -1,24 +1,13 @@
-// calendar_store.at — CALENDAR-001 single state source (T-03).
+// calendar_store.at — CALENDAR-001/002/004 single state source.
 //
-// Backend-authoritative model (docs/plans/evidence/001/capability-decision.md §3):
-//   - "Today" only comes from GET /api/v1/now (no fixed date, no front clock);
-//     every Init/Today/month-nav re-queries, so cross-midnight/leap/year
-//     transitions are driven by real data.
-//   - Events come from GET /api/v1/events with month / single-day ranges;
-//     day attribution is backend-filtered (no string compare in the store).
-//   - Clock/store failures surface as clock_ok=false / store_err and the UI
-//     must show an explicit error state — never fake data.
-//
-// Store idioms (proven in auto-notes NOTES-001):
-//   - API calls stay INLINE in the handler whose body consumes the result
-//     (the generator marks exactly those methods async on the vue track).
-//   - Date math is local pure copies of calendar_util's fns (fmt_date /
-//     days_in_month / is_leap) — keeps the store self-contained; parity is
-//     pinned by V-01 replay and the Spec delta.
-//   - start_ymd/end_ymd (backend-computed ints) enable day-marker math with
-//     pure int comparisons on both UI tracks.
+// Preserves all CALENDAR-001/002 contracts:
+//   - "Today" comes strictly from GET /api/v1/now (no frontend clock).
+//   - Events come from backend range queries (with recurrence expansion).
+//   - Clock/store/recovery_unproven failures surface explicitly; failed saves
+//     retain all form input verbatim.
+//   - API calls stay INLINE in handlers so the Vue generator marks them async.
 
-use back.api: now, events_list, event_create, event_update, event_delete, cal_wi_day, cal_wi_create, cal_wi_set_done, cal_wi_reschedule, CalWorkItemView
+use back.api: now, events_list, event_create, event_update, event_delete, event_create_rich, event_update_rich, events_search, prefs_get, prefs_save, export_ics, import_ics, cal_wi_day, cal_wi_create, cal_wi_set_done, cal_wi_reschedule, CalEvent, CalWorkItemView
 use workitemsfp.fp_schedule_tasks_panel: FpScheduleTaskRow
 
 fn cal_parse_digits(s str, start int, count int) int {
@@ -40,9 +29,106 @@ fn cal_parse_digits(s str, start int, count int) int {
     return acc
 }
 
-fn map_wi_rows(items []CalWorkItemView) []FpScheduleTaskRow {
+fn cal_idiv(a int, b int) int {
+    let r = a % b
+    var q = (a - r) / b
+    if r != 0 && ((r < 0) != (b < 0)) {
+        q = q - 1
+    }
+    return q
+}
+
+fn cal_ymd_to_serial(yy int, mm int, dd int) int {
+    var y = yy
+    if mm <= 2 {
+        y = y - 1
+    }
+    let era = cal_idiv(y, 400)
+    let yoe = y - era * 400
+    var mp = mm - 3
+    if mm <= 2 {
+        mp = mm + 9
+    }
+    let doy = cal_idiv(153 * mp + 2, 5) + dd - 1
+    let doe = yoe * 365 + cal_idiv(yoe, 4) - cal_idiv(yoe, 100) + doy
+    return era * 146097 + doe - 719468
+}
+
+fn cal_serial_to_ymd(serial int) int {
+    let z = serial + 719468
+    let era = cal_idiv(z, 146097)
+    let doe = z - era * 146097
+    let yoe = cal_idiv(doe - cal_idiv(doe, 1460) + cal_idiv(doe, 36524) - cal_idiv(doe, 146096), 365)
+    var y = yoe + era * 400
+    let doy = doe - (365 * yoe + cal_idiv(yoe, 4) - cal_idiv(yoe, 100))
+    let mp = cal_idiv(5 * doy + 2, 153)
+    let d = doy - cal_idiv(153 * mp + 2, 5) + 1
+    var m = mp + 3
+    if mp >= 10 {
+        m = mp - 9
+    }
+    if m <= 2 {
+        y = y + 1
+    }
+    return y * 10000 + m * 100 + d
+}
+
+fn cal_add_days_ymd(base_ymd int, delta int) int {
+    let yy = cal_idiv(base_ymd, 10000)
+    let mm = cal_idiv(base_ymd % 10000, 100)
+    let dd = base_ymd % 100
+    return cal_serial_to_ymd(cal_ymd_to_serial(yy, mm, dd) + delta)
+}
+
+fn cal_pad2(n int) str {
+    var s = n.to_string()
+    if n < 10 {
+        return "0" + s
+    }
+    return s
+}
+
+fn cal_fmt_ymd(packed int) str {
+    let yy = cal_idiv(packed, 10000)
+    let mm = cal_idiv(packed % 10000, 100)
+    let dd = packed % 100
+    var ys = yy.to_string()
+    while ys.len() < 4 {
+        ys = "0" + ys
+    }
+    return ys + "-" + cal_pad2(mm) + "-" + cal_pad2(dd)
+}
+
+fn cal_add_minutes_to_dt(start_dt str, add_min int) str {
+    let parts = start_dt.split(" ")
+    if parts.len() < 2 {
+        return start_dt
+    }
+    let p_date = parts[0]
+    let p_time = parts[1]
+    if p_date.len() < 10 || p_time.len() < 5 {
+        return start_dt
+    }
+    let yy = cal_parse_digits(p_date, 0, 4)
+    let mm = cal_parse_digits(p_date, 5, 2)
+    let dd = cal_parse_digits(p_date, 8, 2)
+    let hh = cal_parse_digits(p_time, 0, 2)
+    let mn = cal_parse_digits(p_time, 3, 2)
+    let total_min = hh * 60 + mn + add_min
+    let day_carry = cal_idiv(total_min, 1440)
+    let rem_min = total_min - day_carry * 1440
+    let nhh = cal_idiv(rem_min, 60)
+    let nmn = rem_min % 60
+    let base_ymd = yy * 10000 + mm * 100 + dd
+    let end_ymd = cal_add_days_ymd(base_ymd, day_carry)
+    return cal_fmt_ymd(end_ymd) + " " + cal_pad2(nhh) + ":" + cal_pad2(nmn)
+}
+
+fn map_wi_rows(items List<CalWorkItemView>) List<FpScheduleTaskRow> {
     var out []FpScheduleTaskRow = []
-    for it in items {
+    var i = 0
+    while i < items.len() {
+        let it = items[i]
         let done_flag = it.status == "done"
         var st_label = "待办"
         if it.status == "doing" {
@@ -70,12 +156,14 @@ fn map_wi_rows(items []CalWorkItemView) []FpScheduleTaskRow {
             rev: it.rev,
             is_done: done_flag,
         })
+        i = i + 1
     }
     return out
 }
 
 store CalendarStore {
     model {
+        // ── CALENDAR-001/002 canonical fields (pinned by acceptance tests)
         var year int = 0
         var month int = 0
         var today str = ""
@@ -88,9 +176,6 @@ store CalendarStore {
         var day_events []CalEvent = []
         var store_rev int = 0
         var store_err str = ""
-        // CALENDAR-002: recovery/conflict contract surface — "ok" | "unproven";
-        // unproven = evidence-insufficient store, writes refused server-side,
-        // the UI shows the explicit preservation banner (never fake data).
         var recovery_state str = "ok"
         var generation str = ""
         var form_open bool = false
@@ -109,31 +194,78 @@ store CalendarStore {
         var wi_loading bool = false
         var wi_error str = ""
         var wi_op_seq int = 0
+
+        // ── CALENDAR-004 daily-use workbench fields
+        var view_mode str = "month"
+        var week_start str = "mon"
+        var show_week_numbers bool = false
+        var cat_work bool = true
+        var cat_meeting bool = true
+        var cat_personal bool = true
+        var cat_important bool = true
+        var cat_focus bool = true
+        var search_query str = ""
+        var search_active bool = false
+        var search_results []CalEvent = []
+        var f_all_day bool = false
+        var f_category str = "work"
+        var f_location str = ""
+        var f_recurrence str = ""
+        var f_recurrence_until str = ""
+        var f_reminder_min int = -1
+        var show_ics_panel bool = false
+        var ics_export_text str = ""
+        var ics_import_draft str = ""
+        var ics_status_msg str = ""
     }
 
     msg {
         Init,
         PrevMonth,
         NextMonth,
+        PrevPeriod,
+        NextPeriod,
         Today,
         SelectDay(str, int),
+        SetView(str),
+        SetWeekStart(str),
+        ToggleWeekNumbers,
+        ToggleCategory(str),
+        ShowAllCategories,
+        SetSearchQuery(str),
+        RunSearch,
+        ClearSearch,
+        JumpToDate(str, int),
         DaysInMonth(int, int),
         FmtDate(int, int, int),
         CreateEvent(str, str, str, str),
         UpdateEvent(str, int, str, str, str, str),
         DeleteEvent(str, int),
         OpenCreate,
+        OpenCreateAt(str, str),
         OpenEdit(str, int, str, str, str, str),
+        OpenEditRich(str, int, str, str, str, str, bool, str, str, str, str, int),
         FormTitle(str),
         FormStart(str),
         FormEnd(str),
         FormNotes(str),
+        FormToggleAllDay,
+        FormDuration(str),
+        FormCategory(str),
+        FormLocation(str),
+        FormRecurrence(str),
+        FormRecurrenceUntil(str),
+        FormReminder(int),
         CancelForm,
         SaveForm,
         ToggleDarkMode,
         SetTheme(str),
         SetAccent(str),
         ToggleSettings,
+        ToggleIcsPanel,
+        ExportIcs,
+        IcsDraftEdit(str),
+        ImportIcs,
         WiDraftEdit(str),
         WiCreate,
         WiToggleDone(int),
@@ -142,9 +274,6 @@ store CalendarStore {
     }
 
     on {
-        // ── pure date math (kept in parity with calendar_util.at; V-01 replays both)
-        // NOTE: param names must not shadow store fields (year/month exist) —
-        // the generator would emit field refs (.value) for shadowed params.
         .DaysInMonth(yy, mm) -> {
             let dim [12]int = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
             var leap bool = (yy % 4 == 0 && yy % 100 != 0) || yy % 400 == 0
@@ -167,8 +296,17 @@ store CalendarStore {
         }
 
         .Init -> {
-            .dark_mode = false
-            .accent_color = "indigo"
+            var pf = prefs_get().wait
+            if pf.ok {
+                .week_start = pf.week_start
+                .view_mode = pf.default_view
+                .show_week_numbers = pf.show_week_numbers
+                .dark_mode = pf.dark_mode
+                .accent_color = pf.accent_color
+            } else {
+                .dark_mode = false
+                .accent_color = "indigo"
+            }
             var n = now().wait
             if n.ok {
                 .today = n.date
@@ -184,9 +322,12 @@ store CalendarStore {
                 .clock_ok = false
                 .store_err = n.err
             }
-            var first = .FmtDate(.year, .month, 1)
-            var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-            var lst = events_list(first, last).wait
+            // Fetch padded range [-7d .. +7d around month] so filler cells and cross-month weeks show events
+            let first_ymd = .year * 10000 + .month * 100 + 1
+            let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+            let range_from = cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7))
+            let range_to = cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))
+            var lst = events_list(range_from, range_to).wait
             if lst.ok {
                 .month_events = lst.events
                 .store_rev = lst.rev
@@ -212,11 +353,11 @@ store CalendarStore {
 
         .PrevMonth -> {
             var total = .year * 12 + (.month - 1) - 1
-            .year = total / 12
-            .month = total % 12 + 1
-            var first = .FmtDate(.year, .month, 1)
-            var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-            var lst = events_list(first, last).wait
+            .year = cal_idiv(total, 12)
+            .month = total - .year * 12 + 1
+            let first_ymd = .year * 10000 + .month * 100 + 1
+            let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+            var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
             if lst.ok {
                 .month_events = lst.events
                 .store_rev = lst.rev
@@ -230,11 +371,11 @@ store CalendarStore {
 
         .NextMonth -> {
             var total = .year * 12 + (.month - 1) + 1
-            .year = total / 12
-            .month = total % 12 + 1
-            var first = .FmtDate(.year, .month, 1)
-            var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-            var lst = events_list(first, last).wait
+            .year = cal_idiv(total, 12)
+            .month = total - .year * 12 + 1
+            let first_ymd = .year * 10000 + .month * 100 + 1
+            let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+            var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
             if lst.ok {
                 .month_events = lst.events
                 .store_rev = lst.rev
@@ -243,6 +384,82 @@ store CalendarStore {
                 .generation = lst.generation
             } else {
                 .store_err = lst.err_code
+            }
+        }
+
+        .PrevPeriod -> {
+            if .view_mode == "week" && .selected_ymd > 0 {
+                let ny = cal_add_days_ymd(.selected_ymd, -7)
+                .selected_ymd = ny
+                .selected_date = cal_fmt_ymd(ny)
+                .year = cal_idiv(ny, 10000)
+                .month = cal_idiv(ny % 10000, 100)
+            } else if .view_mode == "day" && .selected_ymd > 0 {
+                let ny2 = cal_add_days_ymd(.selected_ymd, -1)
+                .selected_ymd = ny2
+                .selected_date = cal_fmt_ymd(ny2)
+                .year = cal_idiv(ny2, 10000)
+                .month = cal_idiv(ny2 % 10000, 100)
+            } else {
+                var total = .year * 12 + (.month - 1) - 1
+                .year = cal_idiv(total, 12)
+                .month = total - .year * 12 + 1
+            }
+            let first_ymd = .year * 10000 + .month * 100 + 1
+            let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+            var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
+            if lst.ok {
+                .month_events = lst.events
+                .store_rev = lst.rev
+                .store_err = ""
+                .recovery_state = lst.recovery_state
+                .generation = lst.generation
+            } else {
+                .store_err = lst.err_code
+            }
+            if .view_mode == "week" || .view_mode == "day" {
+                var day = events_list(.selected_date, .selected_date).wait
+                if day.ok {
+                    .day_events = day.events
+                }
+            }
+        }
+
+        .NextPeriod -> {
+            if .view_mode == "week" && .selected_ymd > 0 {
+                let ny = cal_add_days_ymd(.selected_ymd, 7)
+                .selected_ymd = ny
+                .selected_date = cal_fmt_ymd(ny)
+                .year = cal_idiv(ny, 10000)
+                .month = cal_idiv(ny % 10000, 100)
+            } else if .view_mode == "day" && .selected_ymd > 0 {
+                let ny2 = cal_add_days_ymd(.selected_ymd, 1)
+                .selected_ymd = ny2
+                .selected_date = cal_fmt_ymd(ny2)
+                .year = cal_idiv(ny2, 10000)
+                .month = cal_idiv(ny2 % 10000, 100)
+            } else {
+                var total = .year * 12 + (.month - 1) + 1
+                .year = cal_idiv(total, 12)
+                .month = total - .year * 12 + 1
+            }
+            let first_ymd = .year * 10000 + .month * 100 + 1
+            let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+            var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
+            if lst.ok {
+                .month_events = lst.events
+                .store_rev = lst.rev
+                .store_err = ""
+                .recovery_state = lst.recovery_state
+                .generation = lst.generation
+            } else {
+                .store_err = lst.err_code
+            }
+            if .view_mode == "week" || .view_mode == "day" {
+                var day = events_list(.selected_date, .selected_date).wait
+                if day.ok {
+                    .day_events = day.events
+                }
             }
         }
 
@@ -262,9 +479,9 @@ store CalendarStore {
                 .clock_ok = false
                 .store_err = n.err
             }
-            var first = .FmtDate(.year, .month, 1)
-            var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-            var lst = events_list(first, last).wait
+            let first_ymd = .year * 10000 + .month * 100 + 1
+            let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+            var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
             if lst.ok {
                 .month_events = lst.events
                 .store_rev = lst.rev
@@ -291,6 +508,20 @@ store CalendarStore {
         .SelectDay(date, day_ymd) -> {
             .selected_date = date
             .selected_ymd = day_ymd
+            if day_ymd > 0 {
+                let ny = cal_idiv(day_ymd, 10000)
+                let nm = cal_idiv(day_ymd % 10000, 100)
+                if ny != .year || nm != .month {
+                    .year = ny
+                    .month = nm
+                    let first_ymd = .year * 10000 + .month * 100 + 1
+                    let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+                    var mlst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
+                    if mlst.ok {
+                        .month_events = mlst.events
+                    }
+                }
+            }
             var day = events_list(date, date).wait
             if day.ok {
                 .day_events = day.events
@@ -312,6 +543,107 @@ store CalendarStore {
             }
         }
 
+        .SetView(vm) -> {
+            if .view_mode != vm {
+                .view_mode = vm
+                var pf = prefs_save(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color).wait
+                if pf.ok && pf.default_view != .view_mode {
+                    .view_mode = pf.default_view
+                }
+            }
+        }
+
+        .SetWeekStart(ws) -> {
+            .week_start = ws
+            var pf = prefs_save(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color).wait
+            if pf.ok {
+                .week_start = pf.week_start
+            }
+        }
+
+        .ToggleWeekNumbers -> {
+            .show_week_numbers = !.show_week_numbers
+            var pf = prefs_save(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color).wait
+            if pf.ok {
+                .show_week_numbers = pf.show_week_numbers
+            }
+        }
+
+        .ToggleCategory(cat) -> {
+            if cat == "work" {
+                .cat_work = !.cat_work
+            } else if cat == "meeting" {
+                .cat_meeting = !.cat_meeting
+            } else if cat == "personal" {
+                .cat_personal = !.cat_personal
+            } else if cat == "important" {
+                .cat_important = !.cat_important
+            } else if cat == "focus" {
+                .cat_focus = !.cat_focus
+            }
+        }
+
+        .ShowAllCategories -> {
+            .cat_work = true
+            .cat_meeting = true
+            .cat_personal = true
+            .cat_important = true
+            .cat_focus = true
+        }
+
+        .SetSearchQuery(q) -> {
+            .search_query = q
+            if q == "" {
+                .search_active = false
+                .search_results = []
+            }
+        }
+
+        .RunSearch -> {
+            if .search_query == "" {
+                .search_active = false
+                .search_results = []
+                return
+            }
+            var sr = events_search(.search_query, "").wait
+            if sr.ok {
+                .search_results = sr.events
+                .search_active = true
+                .view_mode = "agenda"
+                .store_err = ""
+            } else {
+                .store_err = sr.err_code
+            }
+        }
+
+        .ClearSearch -> {
+            .search_query = ""
+            .search_active = false
+            .search_results = []
+        }
+
+        .JumpToDate(date, day_ymd) -> {
+            .search_active = false
+            .selected_date = date
+            .selected_ymd = day_ymd
+            if day_ymd > 0 {
+                .year = cal_idiv(day_ymd, 10000)
+                .month = cal_idiv(day_ymd % 10000, 100)
+            }
+            .view_mode = "day"
+            let first_ymd = .year * 10000 + .month * 100 + 1
+            let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+            var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
+            if lst.ok {
+                .month_events = lst.events
+                .store_rev = lst.rev
+            }
+            var day = events_list(date, date).wait
+            if day.ok {
+                .day_events = day.events
+            }
+        }
+
         .CreateEvent(title, start, end, notes) -> {
             var r = event_create(title, start, end, notes).wait
             .store_err = r.err_code
@@ -320,9 +652,9 @@ store CalendarStore {
             }
             if r.ok {
                 .store_rev = r.rev
-                var first = .FmtDate(.year, .month, 1)
-                var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-                var lst = events_list(first, last).wait
+                let first_ymd = .year * 10000 + .month * 100 + 1
+                let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+                var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
                 if lst.ok {
                     .month_events = lst.events
                     .store_rev = lst.rev
@@ -344,9 +676,9 @@ store CalendarStore {
             }
             if r.ok {
                 .store_rev = r.rev
-                var first = .FmtDate(.year, .month, 1)
-                var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-                var lst = events_list(first, last).wait
+                let first_ymd = .year * 10000 + .month * 100 + 1
+                let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+                var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
                 if lst.ok {
                     .month_events = lst.events
                     .store_rev = lst.rev
@@ -368,9 +700,9 @@ store CalendarStore {
             }
             if r.ok {
                 .store_rev = r.rev
-                var first = .FmtDate(.year, .month, 1)
-                var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-                var lst = events_list(first, last).wait
+                let first_ymd = .year * 10000 + .month * 100 + 1
+                let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+                var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
                 if lst.ok {
                     .month_events = lst.events
                     .store_rev = lst.rev
@@ -381,11 +713,14 @@ store CalendarStore {
                 if day.ok {
                     .day_events = day.events
                 }
+                if .search_active {
+                    var sr = events_search(.search_query, "").wait
+                    if sr.ok {
+                        .search_results = sr.events
+                    }
+                }
             }
         }
-
-        // ── form lifecycle (draft state lives in the store so a failed save
-        // keeps the user's input — AC-03; notes draft convention)
 
         .OpenCreate -> {
             .form_mode = "create"
@@ -395,6 +730,31 @@ store CalendarStore {
             .f_start = .selected_date + " 09:00"
             .f_end = .selected_date + " 10:00"
             .f_notes = ""
+            .f_all_day = false
+            .f_category = "work"
+            .f_location = ""
+            .f_recurrence = ""
+            .f_recurrence_until = ""
+            .f_reminder_min = -1
+            .form_open = true
+            .store_err = ""
+        }
+
+        .OpenCreateAt(date_str, hhmm) -> {
+            let start_dt = f"${date_str} ${hhmm}"
+            .form_mode = "create"
+            .form_id = ""
+            .form_rev = 0
+            .f_title = ""
+            .f_start = start_dt
+            .f_end = cal_add_minutes_to_dt(start_dt, 60)
+            .f_notes = ""
+            .f_all_day = false
+            .f_category = "work"
+            .f_location = ""
+            .f_recurrence = ""
+            .f_recurrence_until = ""
+            .f_reminder_min = -1
             .form_open = true
             .store_err = ""
         }
@@ -407,24 +767,102 @@ store CalendarStore {
             .f_start = start
             .f_end = end
             .f_notes = notes
+            .f_all_day = false
+            .f_category = "work"
+            .f_location = ""
+            .f_recurrence = ""
+            .f_recurrence_until = ""
+            .f_reminder_min = -1
+            // Hydrate rich fields if present in current day/month cache
+            var i = 0
+            while i < .day_events.len() {
+                if .day_events[i].id == id {
+                    let ev = .day_events[i]
+                    .f_start = ev.series_start
+                    .f_end = ev.series_end
+                    .f_all_day = ev.all_day
+                    .f_category = ev.category
+                    .f_location = ev.location
+                    .f_recurrence = ev.recurrence
+                    .f_recurrence_until = ev.recurrence_until
+                    .f_reminder_min = ev.reminder_min
+                }
+                i = i + 1
+            }
             .form_open = true
             .store_err = ""
         }
 
-        .FormTitle(v) -> {
-            .f_title = v
+        .OpenEditRich(id, expected_rev, title, start, end, notes, all_day, category, location, recurrence, recurrence_until, reminder_min) -> {
+            .form_mode = "edit"
+            .form_id = id
+            .form_rev = expected_rev
+            .f_title = title
+            .f_start = start
+            .f_end = end
+            .f_notes = notes
+            .f_all_day = all_day
+            .f_category = category
+            .f_location = location
+            .f_recurrence = recurrence
+            .f_recurrence_until = recurrence_until
+            .f_reminder_min = reminder_min
+            .form_open = true
+            .store_err = ""
         }
 
-        .FormStart(v) -> {
-            .f_start = v
+        .FormTitle(v) -> { .f_title = v }
+        .FormStart(v) -> { .f_start = v }
+        .FormEnd(v) -> { .f_end = v }
+        .FormNotes(v) -> { .f_notes = v }
+        .FormLocation(v) -> { .f_location = v }
+        .FormCategory(v) -> { .f_category = v }
+        .FormRecurrence(v) -> { .f_recurrence = v }
+        .FormRecurrenceUntil(v) -> { .f_recurrence_until = v }
+        .FormReminder(v) -> { .f_reminder_min = v }
+
+        .FormToggleAllDay -> {
+            .f_all_day = !.f_all_day
+            let parts = .f_start.split(" ")
+            var dpart = .selected_date
+            if parts.len() >= 1 {
+                let p0 = parts[0]
+                if p0 != "" {
+                    dpart = p0
+                }
+            }
+            if .f_all_day {
+                .f_start = dpart + " 00:00"
+                .f_end = dpart + " 23:59"
+            } else {
+                .f_start = dpart + " 09:00"
+                .f_end = dpart + " 10:00"
+            }
         }
 
-        .FormEnd(v) -> {
-            .f_end = v
-        }
-
-        .FormNotes(v) -> {
-            .f_notes = v
+        .FormDuration(preset) -> {
+            let parts = .f_start.split(" ")
+            var dpart = .selected_date
+            if parts.len() >= 1 {
+                let p0 = parts[0]
+                if p0 != "" {
+                    dpart = p0
+                }
+            }
+            if preset == "all_day" {
+                .f_all_day = true
+                .f_start = dpart + " 00:00"
+                .f_end = dpart + " 23:59"
+            } else if preset == "30m" {
+                .f_all_day = false
+                .f_end = cal_add_minutes_to_dt(.f_start, 30)
+            } else if preset == "1h" {
+                .f_all_day = false
+                .f_end = cal_add_minutes_to_dt(.f_start, 60)
+            } else if preset == "2h" {
+                .f_all_day = false
+                .f_end = cal_add_minutes_to_dt(.f_start, 120)
+            }
         }
 
         .CancelForm -> {
@@ -434,7 +872,7 @@ store CalendarStore {
 
         .SaveForm -> {
             if .form_mode == "edit" {
-                var r = event_update(.form_id, .form_rev, .f_title, .f_start, .f_end, .f_notes).wait
+                var r = event_update_rich(.form_id, .form_rev, .f_title, .f_start, .f_end, .f_notes, .f_all_day, .f_category, .f_location, .f_recurrence, .f_recurrence_until, .f_reminder_min).wait
                 .store_err = r.err_code
                 if r.err_code == "recovery_unproven" {
                     .recovery_state = "unproven"
@@ -444,7 +882,7 @@ store CalendarStore {
                     .form_open = false
                 }
             } else {
-                var r = event_create(.f_title, .f_start, .f_end, .f_notes).wait
+                var r = event_create_rich(.f_title, .f_start, .f_end, .f_notes, .f_all_day, .f_category, .f_location, .f_recurrence, .f_recurrence_until, .f_reminder_min).wait
                 .store_err = r.err_code
                 if r.err_code == "recovery_unproven" {
                     .recovery_state = "unproven"
@@ -455,9 +893,9 @@ store CalendarStore {
                 }
             }
             if .form_open == false {
-                var first = .FmtDate(.year, .month, 1)
-                var last = .FmtDate(.year, .month, .DaysInMonth(.year, .month))
-                var lst = events_list(first, last).wait
+                let first_ymd = .year * 10000 + .month * 100 + 1
+                let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+                var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
                 if lst.ok {
                     .month_events = lst.events
                     .store_rev = lst.rev
@@ -468,11 +906,21 @@ store CalendarStore {
                 if day.ok {
                     .day_events = day.events
                 }
+                if .search_active {
+                    var sr = events_search(.search_query, "").wait
+                    if sr.ok {
+                        .search_results = sr.events
+                    }
+                }
             }
         }
 
         .ToggleDarkMode -> {
             .dark_mode = !.dark_mode
+            var pf = prefs_save(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color).wait
+            if pf.ok {
+                .dark_mode = pf.dark_mode
+            }
         }
 
         .SetTheme(t) -> {
@@ -482,19 +930,74 @@ store CalendarStore {
             if t == "light" {
                 .dark_mode = false
             }
+            var pf = prefs_save(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color).wait
+            if pf.ok {
+                .dark_mode = pf.dark_mode
+            }
         }
 
         .SetAccent(name) -> {
             .accent_color = name
+            var pf = prefs_save(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color).wait
+            if pf.ok {
+                .accent_color = pf.accent_color
+            }
         }
 
         .ToggleSettings -> {
             .show_settings = !.show_settings
         }
 
-        .WiDraftEdit(v) -> {
-            .wi_draft_title = v
+        .ToggleIcsPanel -> {
+            .show_ics_panel = !.show_ics_panel
+            .ics_status_msg = ""
         }
+
+        .ExportIcs -> {
+            var res = export_ics().wait
+            if res.ok {
+                .ics_export_text = res.ics
+                .ics_status_msg = f"已导出 ${res.count} 条日程为标准 .ics 格式"
+            } else {
+                .ics_status_msg = f"导出失败：${res.err_code}"
+            }
+        }
+
+        .IcsDraftEdit(v) -> {
+            .ics_import_draft = v
+        }
+
+        .ImportIcs -> {
+            if .ics_import_draft == "" {
+                .ics_status_msg = "请先粘贴 .ics 内容"
+                return
+            }
+            var res = import_ics(.ics_import_draft).wait
+            if res.ok {
+                .ics_status_msg = f"导入完成：成功 ${res.imported} 条，跳过 ${res.skipped} 条"
+                if res.imported > 0 {
+                    .ics_import_draft = ""
+                    let first_ymd = .year * 10000 + .month * 100 + 1
+                    let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+                    var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
+                    if lst.ok {
+                        .month_events = lst.events
+                        .store_rev = lst.rev
+                    }
+                    var day = events_list(.selected_date, .selected_date).wait
+                    if day.ok {
+                        .day_events = day.events
+                    }
+                }
+            } else {
+                if res.err_code == "recovery_unproven" {
+                    .recovery_state = "unproven"
+                }
+                .ics_status_msg = f"导入失败：${res.err_code}"
+            }
+        }
+
+        .WiDraftEdit(v) -> { .wi_draft_title = v }
 
         .WiCreate -> {
             if .wi_draft_title == "" {
@@ -523,11 +1026,13 @@ store CalendarStore {
         .WiToggleDone(item_id) -> {
             var cur_rev = 0
             var cur_done = false
-            for tk in .wi_tasks {
-                if tk.id == item_id {
-                    cur_rev = tk.rev
-                    cur_done = tk.is_done
+            var i = 0
+            while i < .wi_tasks.len() {
+                if .wi_tasks[i].id == item_id {
+                    cur_rev = .wi_tasks[i].rev
+                    cur_done = .wi_tasks[i].is_done
                 }
+                i = i + 1
             }
             .wi_op_seq = .wi_op_seq + 1
             let op_id = f"cal-dn-${.wi_op_seq}"
@@ -551,11 +1056,13 @@ store CalendarStore {
         .WiRescheduleNextDay(item_id) -> {
             var cur_rev = 0
             var cur_due = ""
-            for tk in .wi_tasks {
-                if tk.id == item_id {
-                    cur_rev = tk.rev
-                    cur_due = tk.due_date
+            var i = 0
+            while i < .wi_tasks.len() {
+                if .wi_tasks[i].id == item_id {
+                    cur_rev = .wi_tasks[i].rev
+                    cur_due = .wi_tasks[i].due_date
                 }
+                i = i + 1
             }
             if cur_due == "" {
                 cur_due = .selected_date

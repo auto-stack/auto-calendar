@@ -343,6 +343,15 @@ pub fn manifest_json(rev int, next_seq int, events_array str) str {
 /// Event document for ev-<seq>.r<rev>.json. created_offset_min /
 /// created_epoch_ms are creation-time facts, preserved across updates.
 pub fn event_doc_json(id str, title str, start str, end str, notes str, off_min int, epoch_ms str) str {
+    return event_doc_rich_json(id, title, start, end, notes, off_min, epoch_ms, false, "work", "", "", "", -1)
+}
+
+/// Extended event document (CALENDAR-004, backward-compatible with v1/v2).
+pub fn event_doc_rich_json(id str, title str, start str, end str, notes str, off_min int, epoch_ms str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int) str {
+    var ad_s str = "false"
+    if all_day {
+        ad_s = "true"
+    }
     var s str = "{\"schema_version\":1,\"id\":"
     s = s + enc(id)
     s = s + ",\"title\":"
@@ -357,8 +366,288 @@ pub fn event_doc_json(id str, title str, start str, end str, notes str, off_min 
     s = s + num(off_min)
     s = s + ",\"created_epoch_ms\":"
     s = s + enc(epoch_ms)
+    s = s + ",\"all_day\":"
+    s = s + ad_s
+    s = s + ",\"category\":"
+    s = s + enc(category)
+    s = s + ",\"location\":"
+    s = s + enc(location)
+    s = s + ",\"recurrence\":"
+    s = s + enc(recurrence)
+    s = s + ",\"recurrence_until\":"
+    s = s + enc(recurrence_until)
+    s = s + ",\"reminder_min\":"
+    s = s + num(reminder_min)
     s = s + "}"
     return s
+}
+
+// ═══════════════════════════════════════════════════════════
+// CALENDAR-004: Rich validation, civil-date recurrence math,
+// preferences persistence, and RFC 5545 .ics helpers
+// ═══════════════════════════════════════════════════════════
+
+pub fn valid_category(c str) bool {
+    return c == "work" || c == "meeting" || c == "personal" || c == "important" || c == "focus"
+}
+
+pub fn valid_recurrence(r str) bool {
+    return r == "" || r == "daily" || r == "weekly" || r == "weekdays" || r == "monthly" || r == "yearly"
+}
+
+pub fn valid_reminder(m int) bool {
+    return m == -1 || m == 0 || m == 5 || m == 15 || m == 30 || m == 60 || m == 1440
+}
+
+pub fn valid_week_start(w str) bool {
+    return w == "mon" || w == "sun"
+}
+
+pub fn valid_view_mode(v str) bool {
+    return v == "month" || v == "week" || v == "day" || v == "agenda"
+}
+
+fn pad2(n int) str {
+    var s str = num(n)
+    if n < 10 {
+        return "0" + s
+    }
+    return s
+}
+
+fn pad4(n int) str {
+    var s str = num(n)
+    while s.len() < 4 {
+        s = "0" + s
+    }
+    return s
+}
+
+pub fn fmt_date(y int, m int, d int) str {
+    return pad4(y) + "-" + pad2(m) + "-" + pad2(d)
+}
+
+pub fn fmt_hhmm(hh int, mm int) str {
+    return pad2(hh) + ":" + pad2(mm)
+}
+
+pub fn event_date_part(dt str) str {
+    var y int = int_at(dt, 0, 4)
+    var m int = int_at(dt, 5, 2)
+    var d int = int_at(dt, 8, 2)
+    return fmt_date(y, m, d)
+}
+
+pub fn event_time_part(dt str) str {
+    var hh int = int_at(dt, 11, 2)
+    var mm int = int_at(dt, 14, 2)
+    return fmt_hhmm(hh, mm)
+}
+
+pub fn weekday_ymd(year int, month int, day int) int {
+    let t List<int> = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+    var y int = year
+    if month < 3 {
+        y = y - 1
+    }
+    var sum int = y + y / 4 - y / 100 + y / 400 + t[month - 1] + day
+    return sum % 7
+}
+
+fn floor_div(a int, b int) int {
+    var q int = a / b
+    var r int = a % b
+    if r != 0 && ((r < 0) != (b < 0)) {
+        q = q - 1
+    }
+    return q
+}
+
+/// Days since 1970-01-01 (Howard Hinnant's civil algorithm).
+pub fn ymd_to_serial(year int, month int, day int) int {
+    var y int = year
+    if month <= 2 {
+        y = y - 1
+    }
+    var era int = floor_div(y, 400)
+    var yoe int = y - era * 400
+    var mp int = month - 3
+    if month <= 2 {
+        mp = month + 9
+    }
+    var doy int = (153 * mp + 2) / 5 + day - 1
+    var doe int = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    return era * 146097 + doe - 719468
+}
+
+/// Convert serial days back to packed y*10000 + m*100 + d.
+pub fn serial_to_ymd(serial int) int {
+    var z int = serial + 719468
+    var era int = floor_div(z, 146097)
+    var doe int = z - era * 146097
+    var yoe int = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    var y int = yoe + era * 400
+    var doy int = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    var mp int = (5 * doy + 2) / 153
+    var d int = doy - (153 * mp + 2) / 5 + 1
+    var m int = mp + 3
+    if mp >= 10 {
+        m = mp - 9
+    }
+    if m <= 2 {
+        y = y + 1
+    }
+    return y * 10000 + m * 100 + d
+}
+
+pub fn add_days_ymd(ymd int, delta int) int {
+    var y int = ymd / 10000
+    var m int = ymd / 100 % 100
+    var d int = ymd % 100
+    return serial_to_ymd(ymd_to_serial(y, m, d) + delta)
+}
+
+pub fn days_diff_ymd(a_ymd int, b_ymd int) int {
+    var s1 int = ymd_to_serial(a_ymd / 10000, a_ymd / 100 % 100, a_ymd % 100)
+    var s2 int = ymd_to_serial(b_ymd / 10000, b_ymd / 100 % 100, b_ymd % 100)
+    return s2 - s1
+}
+
+/// Add n months to (y, m, d) clamping d to the target month's last day.
+pub fn add_months_clamped_ymd(y int, m int, d int, n int) int {
+    var total int = y * 12 + (m - 1) + n
+    var ny int = floor_div(total, 12)
+    var nm int = total - ny * 12 + 1
+    var dim int = days_in_month(ny, nm)
+    var nd int = d
+    if nd > dim {
+        nd = dim
+    }
+    return ny * 10000 + nm * 100 + nd
+}
+
+/// Add n years to (y, m, d) clamping Feb 29 to Feb 28 on non-leap years.
+pub fn add_years_clamped_ymd(y int, m int, d int, n int) int {
+    var ny int = y + n
+    var dim int = days_in_month(ny, m)
+    var nd int = d
+    if nd > dim {
+        nd = dim
+    }
+    return ny * 10000 + m * 100 + nd
+}
+
+pub fn ymd_to_str(ymd int) str {
+    return fmt_date(ymd / 10000, ymd / 100 % 100, ymd % 100)
+}
+
+pub fn preferences_path() str {
+    return store_dir() + "/preferences.json"
+}
+
+pub fn preferences_load() str {
+    var p str = preferences_path()
+    if !fs.exists(p) {
+        return ""
+    }
+    var raw str = fs.read_text(p)
+    if !json_ok(raw) {
+        return ""
+    }
+    return raw
+}
+
+pub fn preferences_store(week_start str, default_view str, show_week_numbers bool, dark_mode bool, accent_color str) bool {
+    var mk bool = fs_mkdir(store_dir())
+    if !mk {
+        return false
+    }
+    var swn_s str = "false"
+    if show_week_numbers {
+        swn_s = "true"
+    }
+    var dm_s str = "false"
+    if dark_mode {
+        dm_s = "true"
+    }
+    var s str = "{\"schema_version\":1,\"week_start\":"
+    s = s + enc(week_start)
+    s = s + ",\"default_view\":"
+    s = s + enc(default_view)
+    s = s + ",\"show_week_numbers\":"
+    s = s + swn_s
+    s = s + ",\"dark_mode\":"
+    s = s + dm_s
+    s = s + ",\"accent_color\":"
+    s = s + enc(accent_color)
+    s = s + "}"
+    return write_confirmed(preferences_path(), s)
+}
+
+pub fn ics_escape(s str) str {
+    var out str = s.replace("\\", "\\\\")
+    out = out.replace(";", "\\;")
+    out = out.replace(",", "\\,")
+    out = out.replace("\r\n", "\\n")
+    out = out.replace("\n", "\\n")
+    return out
+}
+
+pub fn ics_unescape(s str) str {
+    var out str = s.replace("\\n", "\n")
+    out = out.replace("\\N", "\n")
+    out = out.replace("\\,", ",")
+    out = out.replace("\\;", ";")
+    out = out.replace("\\\\", "\\")
+    return out
+}
+
+pub fn wall_to_ics_dt(dt str) str {
+    var y int = int_at(dt, 0, 4)
+    var m int = int_at(dt, 5, 2)
+    var d int = int_at(dt, 8, 2)
+    var hh int = int_at(dt, 11, 2)
+    var mm int = int_at(dt, 14, 2)
+    return pad4(y) + pad2(m) + pad2(d) + "T" + pad2(hh) + pad2(mm) + "00"
+}
+
+pub fn wall_to_ics_date(dt str) str {
+    var y int = int_at(dt, 0, 4)
+    var m int = int_at(dt, 5, 2)
+    var d int = int_at(dt, 8, 2)
+    return pad4(y) + pad2(m) + pad2(d)
+}
+
+/// Parse ICS DTSTART/DTEND value (YYYYMMDDTHHMMSS[Z] or YYYYMMDD) to "YYYY-MM-DD HH:mm".
+/// Returns "" on invalid input.
+pub fn ics_value_to_wall(val str, is_end bool) str {
+    var v str = val.trim()
+    var n int = v.len()
+    if n == 8 && digits_at(v, 0, 8) {
+        var y int = int_at(v, 0, 4)
+        var m int = int_at(v, 4, 2)
+        var d int = int_at(v, 6, 2)
+        if m >= 1 && m <= 12 && d >= 1 && d <= days_in_month(y, m) {
+            if is_end {
+                // RFC 5545 all-day DTEND is exclusive; subtract 1 day -> 23:59
+                var prev_ymd int = add_days_ymd(y * 10000 + m * 100 + d, -1)
+                return ymd_to_str(prev_ymd) + " 23:59"
+            }
+            return fmt_date(y, m, d) + " 00:00"
+        }
+        return ""
+    }
+    if n >= 13 && digits_at(v, 0, 8) && (v.char_at(8) == 84 || v.char_at(8) == 116) && digits_at(v, 9, 4) {
+        var y2 int = int_at(v, 0, 4)
+        var m2 int = int_at(v, 4, 2)
+        var d2 int = int_at(v, 6, 2)
+        var hh int = int_at(v, 9, 2)
+        var mm int = int_at(v, 11, 2)
+        if m2 >= 1 && m2 <= 12 && d2 >= 1 && d2 <= days_in_month(y2, m2) && hh <= 23 && mm <= 59 {
+            return fmt_date(y2, m2, d2) + " " + fmt_hhmm(hh, mm)
+        }
+    }
+    return ""
 }
 
 /// Encoded-array builder core: re-encode elements of an encoded array,

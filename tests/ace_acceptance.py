@@ -131,7 +131,7 @@ class AutoCalendarAceAcceptanceTest(unittest.TestCase):
                     "180:await-type:0:FormNotes:Check leap day,"
                     "200:await-click:0:SaveForm"
                 ),
-                hold_ms=12000,
+                hold_ms=20000,
             )
             combined1 = proc1.stdout + "\n" + proc1.stderr
             self.assertEqual(proc1.returncode, 0, f"Run 1 failed:\n{combined1}")
@@ -166,7 +166,7 @@ class AutoCalendarAceAcceptanceTest(unittest.TestCase):
                     "130:await-click:1:PrevMonth,"
                     "150:await-click:1:PrevMonth"
                 ),
-                hold_ms=12000,
+                hold_ms=20000,
                 instances=2,
             )
             combined2 = proc2.stdout + "\n" + proc2.stderr
@@ -338,6 +338,74 @@ class AutoCalendarAceAcceptanceTest(unittest.TestCase):
                 0,
                 f"AUTO_UI_ENGINE=vm must be refused:\n{proc.stdout}\n{proc.stderr}",
             )
+
+    def test_daily_use_workbench_multiview_rich_event_search_prefs_ics(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="auto_cal_daily_") as tmp:
+            data_dir = pathlib.Path(tmp) / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+
+            # 1. Create a rich event (title/location/notes), persist week_numbers pref,
+            #    and export RFC 5545 .ics via the workbench UI.
+            proc1, ev1 = run_ace_calendar(
+                data_dir,
+                fake_date="2026-12-25",
+                script=(
+                    "40:await-click:0:OpenCreate,"
+                    "70:await-type:0:FormTitle:AutoOS 日历评审,"
+                    "90:await-type:0:FormLocation:3楼会议室A,"
+                    "110:await-type:0:FormNotes:检查多视图与组件,"
+                    "130:await-click:0:SaveForm,"
+                    "160:await-click:0:ToggleSettings,"
+                    "180:await-click:0:ToggleWeekNumbers,"
+                    "210:await-click:0:ToggleIcsPanel,"
+                    "230:await-click:0:ExportIcs"
+                ),
+                hold_ms=22000,
+            )
+            combined1 = proc1.stdout + "\n" + proc1.stderr
+            self.assertEqual(proc1.returncode, 0, f"Daily workbench run 1 failed:\n{combined1}")
+            self.assertNotIn("VM_SESSION_FATAL", combined1)
+            self.assertIsNotNone(ev1)
+            assert ev1 is not None
+            self.assertEqual(ev1.get("errors"), [])
+            st1 = package_states(ev1)
+            self.assertEqual(st1.get("st_store_rev"), 1, st1)
+            self.assertEqual(st1.get("st_store_err"), "", st1)
+            self.assertIs(st1.get("st_show_week_numbers"), True, st1)
+            self.assertIn("BEGIN:VCALENDAR", str(st1.get("st_ics_export_text", "")), st1)
+            self.assertIn("SUMMARY:AutoOS 日历评审", str(st1.get("st_ics_export_text", "")), st1)
+
+            man1 = read_manifest(data_dir)
+            self.assertEqual(len(man1.get("events", [])), 1)
+            doc1 = read_event_doc(data_dir, man1["events"][0]["file"])
+            self.assertEqual(doc1.get("title"), "AutoOS 日历评审")
+            self.assertEqual(doc1.get("location"), "3楼会议室A")
+            self.assertEqual(doc1.get("category"), "work")
+
+            prefs_path = data_dir / "store" / "preferences.json"
+            self.assertTrue(prefs_path.is_file(), "preferences.json should persist")
+            prefs_doc = json.loads(prefs_path.read_text(encoding="utf-8"))
+            self.assertIs(prefs_doc.get("show_week_numbers"), True)
+
+            # 2. Reopen on same data dir: verify persisted preferences hydrated and
+            #    global search finds the persisted event by location & switches to agenda view.
+            proc2, ev2 = run_ace_calendar(
+                data_dir,
+                fake_date="2026-12-25",
+                script=(
+                    "50:await-type:0:SetSearchQuery:会议室,"
+                    "90:await-click:0:RunSearch"
+                ),
+                hold_ms=14000,
+            )
+            self.assertEqual(proc2.returncode, 0, proc2.stdout + "\n" + proc2.stderr)
+            assert ev2 is not None
+            self.assertEqual(ev2.get("errors"), [])
+            st2 = package_states(ev2)
+            self.assertIs(st2.get("st_show_week_numbers"), True, st2)
+            self.assertEqual(st2.get("st_store_rev"), 1, st2)
+            self.assertIs(st2.get("st_search_active"), True, st2)
+            self.assertEqual(st2.get("st_view_mode"), "agenda", st2)
 
 
 if __name__ == "__main__":

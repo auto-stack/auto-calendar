@@ -1,9 +1,4 @@
-// types.at — front view of the CALENDAR-001 event contract.
-//
-// Mirror of back/api.at CalEvent (notes-app convention: the front keeps a
-// local view-model type; V-01 replay pins the field parity between both).
-// start_ymd / end_ymd are backend-computed y*10000+m*100+d so the store can
-// attribute events to days with pure int math (vue track has no char_at).
+// types.at — front view of the CALENDAR-001/004 event, preferences, ICS & work-item contracts.
 
 type CalEvent {
     id str
@@ -15,6 +10,40 @@ type CalEvent {
     created_epoch_ms str
     start_ymd int
     end_ymd int
+    all_day bool
+    category str
+    location str
+    recurrence str
+    recurrence_until str
+    reminder_min int
+    series_start str
+    series_end str
+    is_occurrence bool
+}
+
+type CalPreferences {
+    ok bool
+    err_code str
+    week_start str
+    default_view str
+    show_week_numbers bool
+    dark_mode bool
+    accent_color str
+}
+
+type IcsResult {
+    ok bool
+    err_code str
+    count int
+    ics str
+}
+
+type IcsImportResult {
+    ok bool
+    err_code str
+    imported int
+    skipped int
+    rev int
 }
 
 type CalWorkItemView {

@@ -1,35 +1,115 @@
-use calendar_store: CalendarStore
-use calendar_util: build_month_grid, month_name
-use workitemsfp.fp_schedule_tasks_panel: FpScheduleTasksPanel, FpScheduleTaskRow
-// PLAN-056 T-02：官方主题包主题名导入（031 合同消费面——`dep themes` 声明
-// 使包可解析，本 use 把包内 pub 主题收进收集链；无此行 themes 树不注册，
-// design.theme/follow 宿主候选都会在 C-11 未注册拒绝）。
-use themes.themes: Auto
+// app.at — AutoCalendar 日常可用桌面工作台（CALENDAR-001/002/004）。
+//
+// 布局：全屏三栏 AutoOS 桌面工作台（左侧迷你月历 + 日历分类筛选 / 中央顶栏 +
+// 月·周·日·日程四视图画布 / 右侧选中日检查器 + 富事件编辑器 + AutoTodo 行动项）。
+// 复用自有 calendarfp 通用组件包（MiniCalendarWidget）与 workitemsfp（FpScheduleTasksPanel）。
 
+use calendar_store: CalendarStore
+use calendar_util: build_mini_grid, build_month_grid, build_week_columns, build_display_events, weekdays_header, weekdays_long_header, period_title
+use workitemsfp.fp_schedule_tasks_panel: FpScheduleTasksPanel, FpScheduleTaskRow
+// PLAN-056 T-02：官方主题包主题名导入（031 合同消费面）
+use themes.themes: Auto
 use stylekit.styles: caption_text
-style nav_round_btn = "w-10 h-10 rounded-full hover:bg-accent text-foreground font-bold"
-style settings_label = "text-xs text-muted-foreground font-medium"
-style theme_btn_idle = "flex-1 py-1 px-2 text-xs font-medium rounded-md text-muted-foreground hover:bg-accent border border-border bg-transparent transition-colors"
-style theme_btn_active = "flex-1 py-1 px-2 text-xs font-medium rounded-md bg-primary text-primary-foreground transition-colors"
-style form_input = "w-full h-9 rounded-md border border-border bg-background px-2.5 text-sm text-foreground outline-none focus:ring-1 focus:ring-primary"
+
+// ── Parameterized & semantic style recipes (autoui-style) ──────────────────
+
+style nav_btn = "h-8 w-8 p-0 border-0 rounded-lg bg-transparent text-foreground hover:bg-accent flex items-center justify-center font-semibold transition-colors"
+style primary_btn = "h-9 w-auto border-0 px-3.5 rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 text-sm font-medium shadow-sm transition-colors flex items-center justify-center gap-1.5"
+style ghost_btn = "h-7 w-auto border-0 px-2 rounded-md bg-transparent text-xs text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+style danger_btn = "h-7 w-auto border-0 px-2 rounded-md bg-transparent text-xs text-destructive hover:bg-destructive/10 transition-colors"
+style form_input = "w-full h-9 rounded-lg border border-border bg-background px-2.5 text-sm text-foreground outline-none focus:ring-1 focus:ring-primary"
 style form_label = "text-xs text-muted-foreground font-medium"
+style section_heading = "text-xs font-semibold text-muted-foreground uppercase tracking-wider"
+
+style seg_tab_on = "h-7 w-auto shrink-0 whitespace-nowrap border-0 px-2.5 rounded-md text-xs font-semibold bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 transition-colors"
+style seg_tab_off = "h-7 w-auto shrink-0 whitespace-nowrap border-0 px-2.5 rounded-md text-xs font-medium bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+style chip_on = "h-7 w-auto border border-primary/40 px-2.5 rounded-full text-xs font-medium bg-primary/15 text-primary hover:bg-primary/20 transition-colors"
+style chip_off = "h-7 w-auto border border-border px-2.5 rounded-full text-xs font-medium bg-background text-muted-foreground hover:text-foreground hover:bg-accent transition-colors"
+style cat_filter_on = "w-full h-8 border-0 px-2.5 rounded-lg bg-accent/60 text-foreground text-xs font-medium flex items-center justify-between transition-colors"
+style cat_filter_off = "w-full h-8 border-0 px-2.5 rounded-lg bg-transparent text-muted-foreground/60 text-xs font-normal hover:bg-accent/40 flex items-center justify-between transition-colors"
+style month_cell_sel = "w-full min-h-[104px] p-1.5 border border-primary bg-primary/5 rounded-lg items-stretch justify-start gap-1 transition-colors"
+style month_cell_idle = "w-full min-h-[104px] p-1.5 border border-border/60 bg-card hover:bg-accent/30 rounded-lg items-stretch justify-start gap-1 transition-colors"
+style month_cell_other = "w-full min-h-[104px] p-1.5 border border-border/40 bg-muted/20 hover:bg-accent/20 rounded-lg items-stretch justify-start gap-1 transition-colors"
+style day_badge_sel = "w-6 h-6 p-0 border-0 rounded-full bg-primary text-primary-foreground text-xs font-bold flex items-center justify-center shadow-sm"
+style day_badge_idle = "w-6 h-6 p-0 border-0 rounded-full bg-transparent text-foreground text-xs font-semibold hover:bg-accent flex items-center justify-center"
+style day_badge_today = "w-6 h-6 p-0 border-0 rounded-full bg-primary/15 text-primary text-xs font-bold flex items-center justify-center"
+style day_badge_other = "w-6 h-6 p-0 border-0 rounded-full bg-transparent text-muted-foreground/45 text-xs font-normal flex items-center justify-center"
+style week_col_sel = "w-[144px] min-h-[156px] bg-primary/5 border border-primary rounded-xl p-2.5 gap-1.5"
+style week_col_idle = "w-[144px] min-h-[156px] bg-card border border-border rounded-xl p-2.5 gap-1.5"
+
+// Data-identity category colors (exempt under autoui-style Rule 5)
+style pill_work = "w-full px-1.5 py-0.5 rounded text-[11px] font-medium truncate bg-indigo-500/15 text-indigo-700 border-l-2 border-indigo-500"
+style pill_meeting = "w-full px-1.5 py-0.5 rounded text-[11px] font-medium truncate bg-sky-500/15 text-sky-700 border-l-2 border-sky-500"
+style pill_personal = "w-full px-1.5 py-0.5 rounded text-[11px] font-medium truncate bg-emerald-500/15 text-emerald-700 border-l-2 border-emerald-500"
+style pill_important = "w-full px-1.5 py-0.5 rounded text-[11px] font-medium truncate bg-rose-500/15 text-rose-700 border-l-2 border-rose-500"
+style pill_focus = "w-full px-1.5 py-0.5 rounded text-[11px] font-medium truncate bg-amber-500/15 text-amber-700 border-l-2 border-amber-500"
+
+style tag_work = "text-[11px] px-1.5 py-0.5 rounded-full bg-indigo-500/15 text-indigo-700 font-medium shrink-0"
+style tag_meeting = "text-[11px] px-1.5 py-0.5 rounded-full bg-sky-500/15 text-sky-700 font-medium shrink-0"
+style tag_personal = "text-[11px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 font-medium shrink-0"
+style tag_important = "text-[11px] px-1.5 py-0.5 rounded-full bg-rose-500/15 text-rose-700 font-medium shrink-0"
+style tag_focus = "text-[11px] px-1.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 font-medium shrink-0"
+style meta_chip = "text-[11px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground"
+style meta_chip_primary = "text-[11px] px-1.5 py-0.5 rounded bg-primary/10 text-primary shrink-0"
+style panel_card_lg = "w-full flex-1 bg-card border border-border rounded-2xl p-4 gap-3"
+style drawer_card = "w-full p-4 bg-card border border-border rounded-2xl gap-3 shadow-sm"
+style toolbar_pill_group = "w-auto items-center gap-1 bg-muted/50 border border-border rounded-lg p-0.5"
+style toolbar_seg_group = "w-auto items-center gap-0.5 bg-muted/50 border border-border rounded-lg p-0.5 shrink-0"
+style event_list_item = "w-full items-center justify-between gap-3 p-3 rounded-xl border border-border bg-background hover:border-primary/40 transition-colors"
+style week_ev_box = "w-full p-1.5 rounded-lg border border-border bg-background gap-0.5"
+style sw_indigo_on = "w-6 h-6 p-0 rounded-full bg-indigo-500 ring-2 ring-offset-2 ring-offset-card ring-primary"
+style sw_indigo_off = "w-6 h-6 p-0 rounded-full bg-indigo-500 hover:scale-110 transition-transform"
+style sw_coral_on = "w-6 h-6 p-0 rounded-full bg-rose-500 ring-2 ring-offset-2 ring-offset-card ring-primary"
+style sw_coral_off = "w-6 h-6 p-0 rounded-full bg-rose-500 hover:scale-110 transition-transform"
+style sw_ocean_on = "w-6 h-6 p-0 rounded-full bg-sky-500 ring-2 ring-offset-2 ring-offset-card ring-primary"
+style sw_ocean_off = "w-6 h-6 p-0 rounded-full bg-sky-500 hover:scale-110 transition-transform"
+style sw_sage_on = "w-6 h-6 p-0 rounded-full bg-emerald-500 ring-2 ring-offset-2 ring-offset-card ring-primary"
+style sw_sage_off = "w-6 h-6 p-0 rounded-full bg-emerald-500 hover:scale-110 transition-transform"
+style sw_amber_on = "w-6 h-6 p-0 rounded-full bg-amber-500 ring-2 ring-offset-2 ring-offset-card ring-primary"
+style sw_amber_off = "w-6 h-6 p-0 rounded-full bg-amber-500 hover:scale-110 transition-transform"
 
 widget App {
+    // calendarfp 0.1.0 reusable component package (MiniCalendarWidget, FpCalendarAgendaPanel)
+    use { package: fpack from "./components" }
+
     msg {
         PrevMonth,
         NextMonth,
+        PrevPeriod,
+        NextPeriod,
         Today,
         SelectDay(str, int),
+        SetView(str),
+        SetWeekStart(str),
+        ToggleWeekNumbers,
+        ToggleCategory(str),
+        ShowAllCategories,
+        SetSearchQuery(str),
+        RunSearch,
+        ClearSearch,
+        JumpToDate(str, int),
         ToggleSettings,
+        ToggleIcsPanel,
+        ExportIcs,
+        IcsDraftEdit(str),
+        ImportIcs,
         ToggleDarkMode,
         SetTheme(str),
         SetAccent(str),
         OpenCreate,
+        OpenCreateAt(str, str),
         OpenEdit(str, int, str, str, str, str),
         FormTitle(str),
         FormStart(str),
         FormEnd(str),
         FormNotes(str),
+        FormToggleAllDay,
+        FormDuration(str),
+        FormCategory(str),
+        FormLocation(str),
+        FormRecurrence(str),
+        FormRecurrenceUntil(str),
+        FormReminder(int),
         CancelForm,
         SaveForm,
         DeleteEvent(str, int),
@@ -43,315 +123,1047 @@ widget App {
     model {
         var dark_mode bool = false
         var accent_color str = "indigo"
-        // Plan 448 F: weekday header as a list + for (replacing seven
-        // hand-unrolled grid-item lines).
-        var weekday_labels = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
     }
 
-    // PLAN-056 T-02：主题设计默认（独立默认腿）。theme="Auto" 经 pac
-    // `dep themes`（vendor/themes 固定快照）注册的官方树解析；mode 由既有
-    // dark_mode 状态驱动（默认 false = 浅色，与原 pac theme:"light" 默认
-    // 等价；宿主回写链 458 语义不变）。桌面内宿主策略完整快照
-    // （family+mode）按 031 full-host 语义整体接管本默认（follow——pac
-    // theme 键保持缺省），独立/无宿主环境回落本默认；settings 面板
-    // Dark/Light 两键与 accent 色板既有语义原样。
+    // PLAN-056 T-02：主题设计默认（独立默认腿，桌面内由宿主策略接管）
     design {
         theme: "Auto"
         mode: if .dark_mode { "dark" } else { "light" }
     }
 
-    // Plan 522: derived grid as computed — month_name / build_month_grid are
-    // use-imported module fns; the vue SFC transpiles them into the script
-    // (no more ×4 handler recalc chain in the store).
     computed {
-        month_label => month_name(.store.month)
-        days => build_month_grid(.store.year, .store.month, .store.today, .store.selected_date)
+        mini_month_title => f"${.store.year}年${.store.month}月"
+        toolbar_title => period_title(.store.view_mode, .store.year, .store.month, .store.selected_date, .store.selected_ymd, .store.week_start)
+        mini_weekdays => weekdays_header(.store.week_start)
+        full_weekdays => weekdays_long_header(.store.week_start)
+        mini_cells => build_mini_grid(.store.year, .store.month, .store.today, .store.selected_date, .store.week_start, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
+        month_cells => build_month_grid(.store.view_mode, .store.year, .store.month, .store.today, .store.selected_date, .store.week_start, .store.show_week_numbers, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
+        week_cols => build_week_columns(.store.view_mode, .store.selected_ymd, .store.today, .store.selected_date, .store.week_start, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
+        visible_day_events => build_display_events(true, .store.day_events, .store.today, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
+        agenda_month_events => build_display_events(.store.view_mode == "agenda" && .store.search_active == false, .store.month_events, .store.today, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
+        agenda_search_events => build_display_events(.store.view_mode == "agenda" && .store.search_active, .store.search_results, .store.today, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
+        visible_agenda_events => if .store.search_active { .agenda_search_events } else { .agenda_month_events }
     }
 
     view {
         col {
-            style: "min-h-screen bg-muted/30 p-4 items-center justify-center"
-            col {
-                style: "w-[448px] p-6 bg-card border border-border rounded-2xl shadow-lg"
+            style: "w-full min-h-screen bg-muted/30 text-foreground"
 
-                // CALENDAR-001: explicit failure states — no fake data (AC-03).
-                if .store.clock_ok == false {
+            // CALENDAR-001: explicit clock failure state — never fake data
+            if .store.clock_ok == false {
+                col {
+                    style: "w-full min-h-screen items-center justify-center p-8 gap-3"
                     col {
-                        style: "w-full items-center gap-2 py-8"
+                        style: "w-[440px] p-6 bg-card border border-border rounded-2xl shadow-lg items-center gap-2"
+                        icon (name: "calendar", size: 28, style: "text-destructive")
                         text "无法获取当前日期" { style: "text-lg font-bold text-destructive" }
                         text f"时钟服务不可用（${.store.store_err}），请检查后端服务后重开应用。" { style: "text-sm text-muted-foreground text-center" }
                     }
-                } else {
-                    // Header (Nav + Title)
+                }
+            } else {
+                // ── Top Application Toolbar ──────────────────────────────────
+                row {
+                    style: "w-full h-14 shrink-0 px-4 bg-card border-b border-border items-center justify-between gap-3"
+
+                    // Left: Brand + Period Navigation + Title
                     row {
-                        style: "w-full items-center justify-between"
-                        button "<" {
-                            onclick: .PrevMonth
-                            variant: "ghost"
-                            style: nav_round_btn
-                        }
-                        col {
-                            style: "items-center"
-                            text .month_label { style: "text-2xl font-bold text-foreground" }
-                            text f"${.store.year}" { style: "text-sm text-muted-foreground" }
+                        style: "w-auto items-center gap-3 min-w-0"
+                        row {
+                            style: "w-auto items-center gap-2 pr-2"
+                            icon (name: "calendar", size: 20, style: "text-primary")
+                            text "AutoCalendar" { style: "text-base font-bold text-foreground tracking-tight" }
                         }
                         row {
-                            style: "gap-2 items-center"
+                            style: toolbar_pill_group
+                            if .store.view_mode == "week" || .store.view_mode == "day" {
+                                button "<" {
+                                    onclick: .PrevPeriod
+                                    variant: "ghost"
+                                    style: nav_btn
+                                }
+                            } else {
+                                button "<" {
+                                    onclick: .PrevMonth
+                                    variant: "ghost"
+                                    style: nav_btn
+                                }
+                            }
                             button "Today" {
                                 onclick: .Today
                                 variant: "ghost"
-                                style: "px-3 h-10 rounded-full hover:bg-accent text-foreground text-sm font-semibold"
+                                style: "h-8 w-auto px-2.5 border-0 rounded-md hover:bg-accent text-foreground text-xs font-semibold transition-colors"
                             }
-                            button ">" {
-                                onclick: .NextMonth
-                                variant: "ghost"
-                                style: nav_round_btn
-                            }
-                        }
-                    }
-
-                    // CALENDAR-002: evidence-insufficient store — explicit
-                    // preservation state, writes refused server-side (AC-02).
-                    if .store.recovery_state == "unproven" {
-                        col {
-                            style: "w-full text-xs text-destructive bg-destructive/10 border border-destructive/30 rounded-md px-2 py-1.5 mt-2 gap-0.5"
-                            text "存储身份未能证明（恢复证据缺失或损坏），写入已拒绝，原数据已保全。" { style: "text-xs text-destructive font-semibold" }
-                            text "如确认接受扫描恢复，请以 AUTO_CALENDAR_RECOVERY_CONSENT=accept-scan 重启应用。" { style: "text-xs text-muted-foreground" }
-                        }
-                    }
-
-                    // Store error banner (transient, non-fatal)
-                    if .store.store_err != "" {
-                        text f"操作失败：${.store.store_err}" { style: "w-full text-xs text-destructive bg-destructive/10 rounded-md px-2 py-1 mt-2" }
-                    }
-
-                    // Weekday headers
-                    grid {
-                        cols: 7
-                        gap: 0
-                        style: "w-full mt-4"
-                        for d in .weekday_labels {
-                            grid-item { text d { style: "text-xs font-semibold text-muted-foreground text-center py-2" } }
-                        }
-                    }
-
-                    // Days Grid
-                    grid {
-                        cols: 7
-                        gap: 0
-                        style: "w-full mt-2"
-                        for cell in .days {
-                            grid-item {
-                                button cell.label { variant: "ghost", onclick: .SelectDay(cell.date, cell.ymd), class: cell.cell_class }
+                            if .store.view_mode == "week" || .store.view_mode == "day" {
+                                button ">" {
+                                    onclick: .NextPeriod
+                                    variant: "ghost"
+                                    style: nav_btn
+                                }
+                            } else {
+                                button ">" {
+                                    onclick: .NextMonth
+                                    variant: "ghost"
+                                    style: nav_btn
+                                }
                             }
                         }
+                        text .toolbar_title { style: "text-base font-bold text-foreground truncate" }
                     }
 
-                    // Selected-day events (CALENDAR-001 T-03/T-04: backend-attributed)
-                    col {
-                        style: "w-full mt-4 pt-3 border-t border-border gap-1.5"
+                    // Center: Multi-View Segmented Switcher
+                    row {
+                        style: toolbar_seg_group
+                        button "月" {
+                            onclick: .SetView("month")
+                            variant: "ghost"
+                            style: if .store.view_mode == "month" { seg_tab_on } else { seg_tab_off }
+                        }
+                        button "周" {
+                            onclick: .SetView("week")
+                            variant: "ghost"
+                            style: if .store.view_mode == "week" { seg_tab_on } else { seg_tab_off }
+                        }
+                        button "日" {
+                            onclick: .SetView("day")
+                            variant: "ghost"
+                            style: if .store.view_mode == "day" { seg_tab_on } else { seg_tab_off }
+                        }
+                        button "日程" {
+                            onclick: .SetView("agenda")
+                            variant: "ghost"
+                            style: if .store.view_mode == "agenda" { seg_tab_on } else { seg_tab_off }
+                        }
+                    }
+
+                    // Right: Search + Quick Actions
+                    row {
+                        style: "w-auto items-center gap-2 shrink-0"
                         row {
-                            style: "w-full items-center justify-between"
-                            text f"${.store.selected_date} 的事件" { style: "text-xs font-semibold text-foreground uppercase tracking-wider" }
-                            button "＋ 新建" {
-                                onclick: .OpenCreate
+                            style: "w-44 items-center gap-1 bg-background border border-border rounded-lg px-2 h-8"
+                            input {
+                                value: .store.search_query
+                                oninput: .SetSearchQuery
+                                onenter: .RunSearch
+                                placeholder: "搜索事件、地点、备注…"
+                                style: "flex-1 min-w-0 bg-transparent text-xs text-foreground outline-none border-0"
+                            }
+                            if .store.search_query != "" {
+                                button "✕" {
+                                    onclick: .ClearSearch
+                                    variant: "ghost"
+                                    style: "h-6 w-6 p-0 border-0 text-xs text-muted-foreground hover:text-foreground"
+                                }
+                            }
+                            button "搜" {
+                                onclick: .RunSearch
                                 variant: "ghost"
-                                style: "px-2.5 py-1 text-xs font-medium rounded-lg bg-primary/10 text-primary hover:bg-primary/20 transition-colors"
+                                style: "h-6 w-auto px-1.5 border-0 rounded text-xs text-primary hover:bg-primary/10"
                             }
                         }
-                        if .store.day_events.len() == 0 {
-                            text "无事件" { style: "text-sm text-muted-foreground py-1" }
+                        button "＋ 新建" {
+                            onclick: .OpenCreate
+                            style: primary_btn
                         }
-                        for ev in .store.day_events {
+                        button {
+                            onclick: .ToggleDarkMode
+                            variant: "ghost"
+                            style: nav_btn
+                            if .store.dark_mode {
+                                icon (name: "sun", size: 16)
+                            } else {
+                                icon (name: "moon", size: 16)
+                            }
+                        }
+                    }
+                }
+
+                // ── Global Status Banners (CALENDAR-002 recovery_unproven / transient error)
+                if .store.recovery_state == "unproven" {
+                    col {
+                        style: "w-full px-4 py-2 bg-destructive/10 border-b border-destructive/30 gap-0.5"
+                        text "存储身份未能证明（恢复证据缺失或损坏），写入已拒绝，原数据已保全。" { style: "text-xs text-destructive font-semibold" }
+                        text "如确认接受扫描恢复，请以 AUTO_CALENDAR_RECOVERY_CONSENT=accept-scan 重启应用。" { style: "text-xs text-muted-foreground" }
+                    }
+                }
+
+                if .store.store_err != "" && .store.form_open == false {
+                    row {
+                        style: "w-full px-4 py-1.5 bg-destructive/10 border-b border-destructive/20 items-center justify-between"
+                        text f"操作失败：${.store.store_err}" { style: "text-xs text-destructive font-medium" }
+                    }
+                }
+
+                // ── 3-Pane Desktop Workbench ─────────────────────────────────
+                row {
+                    style: "w-full flex-1 min-h-0 items-stretch"
+
+                    // ── Pane 1: Left Sidebar (MiniCalendarWidget + Categories + Footer)
+                    col {
+                        style: "w-[264px] shrink-0 bg-card border-r border-border p-2.5 gap-3"
+
+                        // Reusable calendarfp MiniCalendarWidget
+                        MiniCalendarWidget (
+                            month_title: .mini_month_title,
+                            weekdays: .mini_weekdays,
+                            cells: .mini_cells,
+                            on_prev_month: .PrevMonth,
+                            on_next_month: .NextMonth,
+                            on_today: .Today,
+                            on_select_day: .SelectDay,
+                        )
+
+                        // Calendar Categories Filter
+                        col {
+                            style: "w-full gap-1 pt-1"
                             row {
-                                style: "w-full items-center justify-between gap-2 py-1"
-                                col {
-                                    style: "items-start"
-                                    text ev.title { style: "text-sm font-medium text-foreground" }
-                                    if ev.notes != "" {
-                                        text ev.notes { style: "text-xs text-muted-foreground" }
+                                style: "w-full items-center justify-between px-1 pb-1"
+                                text "我的日历" { style: section_heading }
+                                button "全选" {
+                                    onclick: .ShowAllCategories
+                                    variant: "ghost"
+                                    style: "h-5 w-auto px-1.5 border-0 text-[11px] text-primary hover:bg-primary/10 rounded"
+                                }
+                            }
+                            button {
+                                onclick: .ToggleCategory("work")
+                                variant: "ghost"
+                                style: if .store.cat_work { cat_filter_on } else { cat_filter_off }
+                                row {
+                                    style: "w-auto items-center gap-2"
+                                    text "●" { style: "text-indigo-500 text-xs" }
+                                    text "工作" { style: "text-xs" }
+                                }
+                                if .store.cat_work {
+                                    text "✓" { style: "text-xs" }
+                                } else {
+                                    text "○" { style: "text-xs" }
+                                }
+                            }
+                            button {
+                                onclick: .ToggleCategory("meeting")
+                                variant: "ghost"
+                                style: if .store.cat_meeting { cat_filter_on } else { cat_filter_off }
+                                row {
+                                    style: "w-auto items-center gap-2"
+                                    text "●" { style: "text-sky-500 text-xs" }
+                                    text "会议" { style: "text-xs" }
+                                }
+                                if .store.cat_meeting {
+                                    text "✓" { style: "text-xs" }
+                                } else {
+                                    text "○" { style: "text-xs" }
+                                }
+                            }
+                            button {
+                                onclick: .ToggleCategory("personal")
+                                variant: "ghost"
+                                style: if .store.cat_personal { cat_filter_on } else { cat_filter_off }
+                                row {
+                                    style: "w-auto items-center gap-2"
+                                    text "●" { style: "text-emerald-500 text-xs" }
+                                    text "个人" { style: "text-xs" }
+                                }
+                                if .store.cat_personal {
+                                    text "✓" { style: "text-xs" }
+                                } else {
+                                    text "○" { style: "text-xs" }
+                                }
+                            }
+                            button {
+                                onclick: .ToggleCategory("important")
+                                variant: "ghost"
+                                style: if .store.cat_important { cat_filter_on } else { cat_filter_off }
+                                row {
+                                    style: "w-auto items-center gap-2"
+                                    text "●" { style: "text-rose-500 text-xs" }
+                                    text "重要" { style: "text-xs" }
+                                }
+                                if .store.cat_important {
+                                    text "✓" { style: "text-xs" }
+                                } else {
+                                    text "○" { style: "text-xs" }
+                                }
+                            }
+                            button {
+                                onclick: .ToggleCategory("focus")
+                                variant: "ghost"
+                                style: if .store.cat_focus { cat_filter_on } else { cat_filter_off }
+                                row {
+                                    style: "w-auto items-center gap-2"
+                                    text "●" { style: "text-amber-500 text-xs" }
+                                    text "学习" { style: "text-xs" }
+                                }
+                                if .store.cat_focus {
+                                    text "✓" { style: "text-xs" }
+                                } else {
+                                    text "○" { style: "text-xs" }
+                                }
+                            }
+                        }
+
+                        // Spacer
+                        col { style: "flex-1" }
+
+                        // Storage & Selected Date Footer
+                        col {
+                            style: "w-full pt-2 border-t border-border gap-1.5"
+                            row {
+                                style: "w-full items-center justify-between gap-1"
+                                if .store.recovery_state == "unproven" {
+                                    text "只读保全态" { style: "text-[11px] font-semibold text-destructive" }
+                                } else {
+                                    text f"本地存储 v2 · rev ${.store.store_rev}" { style: "text-[11px] text-muted-foreground" }
+                                }
+                                row {
+                                    style: "w-auto items-center gap-1"
+                                    button ".ics" {
+                                        onclick: .ToggleIcsPanel
+                                        variant: "ghost"
+                                        style: if .store.show_ics_panel { seg_tab_on } else { "h-6 w-auto px-1.5 border-0 rounded text-[11px] text-primary hover:bg-primary/10" }
+                                    }
+                                    button "⚙" {
+                                        onclick: .ToggleSettings
+                                        variant: "ghost"
+                                        style: if .store.show_settings { seg_tab_on } else { "h-6 w-6 p-0 border-0 rounded text-xs text-muted-foreground hover:text-foreground hover:bg-accent" }
+                                    }
+                                }
+                            }
+                            text f"Selected: ${.store.selected_date}" { style: caption_text }
+                        }
+                    }
+
+                    // ── Pane 2: Main Multi-View Canvas ───────────────────────
+                    col {
+                        style: "flex-1 min-w-0 p-3 gap-3"
+
+                        // ── Settings Drawer (top of canvas for instant visibility) ─
+                        if .store.show_settings {
+                            col {
+                                style: drawer_card
+                                row {
+                                    style: "w-full items-center justify-between"
+                                    text "日历设置与偏好" { style: "text-sm font-bold text-foreground" }
+                                    button "✕" {
+                                        onclick: .ToggleSettings
+                                        variant: "ghost"
+                                        style: ghost_btn
                                     }
                                 }
                                 row {
-                                    style: "items-center gap-1"
-                                    text f"${ev.start} - ${ev.end}" { style: "text-xs text-muted-foreground whitespace-nowrap" }
-                                    button "编辑" {
-                                        onclick: .OpenEdit(ev.id, .store.store_rev, ev.title, ev.start, ev.end, ev.notes)
-                                        variant: "ghost"
-                                        style: "px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground rounded bg-transparent transition-colors"
+                                    style: "w-full items-start gap-6"
+                                    col {
+                                        style: "flex-1 gap-2"
+                                        text "外观主题" { style: form_label }
+                                        row {
+                                            style: "w-auto items-center gap-2"
+                                            button "🌙 Dark" {
+                                                onclick: .SetTheme("dark")
+                                                variant: "ghost"
+                                                style: if .store.dark_mode { seg_tab_on } else { seg_tab_off }
+                                            }
+                                            button "☀ Light" {
+                                                onclick: .SetTheme("light")
+                                                variant: "ghost"
+                                                style: if .store.dark_mode { seg_tab_off } else { seg_tab_on }
+                                            }
+                                        }
+                                        text "强调色" { style: form_label }
+                                        row {
+                                            style: "w-auto items-center gap-2.5 py-0.5"
+                                            button "" { onclick: .SetAccent("indigo"), style: if .store.accent_color == "indigo" { sw_indigo_on } else { sw_indigo_off } }
+                                            button "" { onclick: .SetAccent("coral"), style: if .store.accent_color == "coral" { sw_coral_on } else { sw_coral_off } }
+                                            button "" { onclick: .SetAccent("ocean"), style: if .store.accent_color == "ocean" { sw_ocean_on } else { sw_ocean_off } }
+                                            button "" { onclick: .SetAccent("sage"), style: if .store.accent_color == "sage" { sw_sage_on } else { sw_sage_off } }
+                                            button "" { onclick: .SetAccent("amber"), style: if .store.accent_color == "amber" { sw_amber_on } else { sw_amber_off } }
+                                        }
                                     }
-                                    button "删除" {
-                                        onclick: .DeleteEvent(ev.id, .store.store_rev)
-                                        variant: "ghost"
-                                        style: "px-1.5 py-0.5 text-xs text-destructive hover:bg-destructive/10 rounded bg-transparent transition-colors"
+                                    col {
+                                        style: "flex-1 gap-2"
+                                        text "每周起始日" { style: form_label }
+                                        row {
+                                            style: "w-auto items-center gap-2"
+                                            button "周一起始" {
+                                                onclick: .SetWeekStart("mon")
+                                                variant: "ghost"
+                                                style: if .store.week_start == "mon" { chip_on } else { chip_off }
+                                            }
+                                            button "周日起始" {
+                                                onclick: .SetWeekStart("sun")
+                                                variant: "ghost"
+                                                style: if .store.week_start == "sun" { chip_on } else { chip_off }
+                                            }
+                                        }
+                                        text "网格显示" { style: form_label }
+                                        if .store.show_week_numbers {
+                                            button "周数显示：已开启" {
+                                                onclick: .ToggleWeekNumbers
+                                                variant: "ghost"
+                                                style: chip_on
+                                            }
+                                        } else {
+                                            button "周数显示：已关闭" {
+                                                onclick: .ToggleWeekNumbers
+                                                variant: "ghost"
+                                                style: chip_off
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    // Event form (store-held draft: a failed save keeps input)
-                    if .store.form_open {
-                        col {
-                            style: "w-full mt-3 p-3 border border-border rounded-xl gap-2"
-                            if .store.form_mode == "edit" {
-                                text "编辑事件" { style: "text-xs font-semibold text-foreground uppercase tracking-wider" }
-                            } else {
-                                text "新建事件" { style: "text-xs font-semibold text-foreground uppercase tracking-wider" }
-                            }
+                        // ── iCalendar (.ics) Import / Export Panel (top of canvas) ─
+                        if .store.show_ics_panel {
                             col {
-                                style: "gap-1"
-                                text "标题" { style: form_label }
-                                input {
-                                    value: .store.f_title
-                                    oninput: .FormTitle
-                                    placeholder: "事件标题"
-                                    style: form_input
+                                style: drawer_card
+                                row {
+                                    style: "w-full items-center justify-between"
+                                    text "iCalendar (.ics) 数据互通" { style: "text-sm font-bold text-foreground" }
+                                    button "✕" {
+                                        onclick: .ToggleIcsPanel
+                                        variant: "ghost"
+                                        style: ghost_btn
+                                    }
+                                }
+                                if .store.ics_status_msg != "" {
+                                    text .store.ics_status_msg { style: "text-xs font-medium text-primary" }
+                                }
+                                row {
+                                    style: "w-auto items-center gap-2"
+                                    button "导出全部日程 (.ics)" {
+                                        onclick: .ExportIcs
+                                        style: primary_btn
+                                    }
+                                    button "导入下方 .ics 内容" {
+                                        onclick: .ImportIcs
+                                        variant: "ghost"
+                                        style: chip_on
+                                    }
+                                }
+                                if .store.ics_export_text != "" {
+                                    col {
+                                        style: "w-full gap-1"
+                                        text "导出结果（RFC 5545 VCALENDAR）" { style: form_label }
+                                        textarea {
+                                            value: .store.ics_export_text
+                                            style: "w-full h-24 rounded-lg border border-border bg-muted/40 p-2 text-xs font-mono text-foreground outline-none"
+                                        }
+                                    }
+                                }
+                                col {
+                                    style: "w-full gap-1"
+                                    text "导入 .ics 文本（粘贴 BEGIN:VCALENDAR ... END:VCALENDAR）" { style: form_label }
+                                    textarea {
+                                        value: .store.ics_import_draft
+                                        oninput: .IcsDraftEdit
+                                        placeholder: "在此粘贴标准 .ics 日历内容…"
+                                        style: "w-full h-20 rounded-lg border border-border bg-background p-2 text-xs font-mono text-foreground outline-none focus:ring-1 focus:ring-primary"
+                                    }
                                 }
                             }
+                        }
+
+                        // ── View A: Rich Month Workbench Grid ────────────────
+                        if .store.view_mode == "month" {
                             col {
-                                style: "gap-1"
-                                text "开始（YYYY-MM-DD HH:mm）" { style: form_label }
-                                input {
-                                    value: .store.f_start
-                                    oninput: .FormStart
-                                    placeholder: "2026-01-01 09:00"
-                                    style: form_input
+                                style: "w-full flex-1 gap-2"
+                                grid {
+                                    cols: 7
+                                    gap: 2
+                                    style: "w-full"
+                                    for wd in .full_weekdays {
+                                        grid-item {
+                                            text wd { style: "text-xs font-semibold text-muted-foreground text-center py-1" }
+                                        }
+                                    }
+                                }
+                                grid {
+                                    cols: 7
+                                    gap: 2
+                                    style: "w-full"
+                                    for cell in .month_cells {
+                                        grid-item {
+                                            col {
+                                                style: if cell.is_selected {
+                                                    month_cell_sel
+                                                } else if cell.is_other_month {
+                                                    month_cell_other
+                                                } else {
+                                                    month_cell_idle
+                                                }
+                                                row {
+                                                    style: "w-full items-center justify-between"
+                                                    button cell.label {
+                                                        onclick: .SelectDay(cell.date, cell.ymd)
+                                                        variant: "ghost"
+                                                        style: if cell.is_selected {
+                                                            day_badge_sel
+                                                        } else if cell.is_other_month {
+                                                            day_badge_other
+                                                        } else if cell.is_today {
+                                                            day_badge_today
+                                                        } else {
+                                                            day_badge_idle
+                                                        }
+                                                    }
+                                                    if cell.week_num != "" {
+                                                        text cell.week_num { style: "text-[10px] text-muted-foreground/60 font-medium" }
+                                                    }
+                                                }
+                                                if cell.ev1_text != "" {
+                                                    text cell.ev1_text { style: if cell.ev1_cat == "meeting" { pill_meeting } else if cell.ev1_cat == "personal" { pill_personal } else if cell.ev1_cat == "important" { pill_important } else if cell.ev1_cat == "focus" { pill_focus } else { pill_work } }
+                                                }
+                                                if cell.ev2_text != "" {
+                                                    text cell.ev2_text { style: if cell.ev2_cat == "meeting" { pill_meeting } else if cell.ev2_cat == "personal" { pill_personal } else if cell.ev2_cat == "important" { pill_important } else if cell.ev2_cat == "focus" { pill_focus } else { pill_work } }
+                                                }
+                                                if cell.ev3_text != "" {
+                                                    text cell.ev3_text { style: if cell.ev3_cat == "meeting" { pill_meeting } else if cell.ev3_cat == "personal" { pill_personal } else if cell.ev3_cat == "important" { pill_important } else if cell.ev3_cat == "focus" { pill_focus } else { pill_work } }
+                                                }
+                                                if cell.more_count > 0 {
+                                                    text f"+${cell.more_count} 更多" { style: "text-[10px] font-medium text-primary px-1" }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
+                        }
+
+                        // ── View B: 7-Day Week Schedule View (responsive wrapping cards) ──
+                        if .store.view_mode == "week" {
+                            scroll (axis: "y", style: "w-full flex-1") {
+                                row {
+                                    style: "w-full flex-wrap gap-2"
+                                    for wcol in .week_cols {
+                                        col {
+                                            style: if wcol.is_selected { week_col_sel } else { week_col_idle }
+                                            row {
+                                                style: "w-full items-center justify-between pb-1.5 border-b border-border"
+                                                button f"${wcol.weekday_label} ${wcol.day_num}" {
+                                                    onclick: .SelectDay(wcol.date, wcol.ymd)
+                                                    variant: "ghost"
+                                                    style: if wcol.is_today {
+                                                        "h-7 w-auto px-2 border-0 rounded-full bg-primary text-primary-foreground text-xs font-bold"
+                                                    } else if wcol.is_selected {
+                                                        "h-7 w-auto px-2 border-0 rounded-full bg-primary/15 text-primary text-xs font-semibold"
+                                                    } else {
+                                                        "h-7 w-auto px-1.5 border-0 rounded-md text-foreground text-xs font-semibold hover:bg-accent"
+                                                    }
+                                                }
+                                                button "+" {
+                                                    onclick: .OpenCreateAt(wcol.date, "09:00")
+                                                    variant: "ghost"
+                                                    style: "h-6 w-6 p-0 border-0 rounded text-xs text-muted-foreground hover:text-primary hover:bg-primary/10"
+                                                }
+                                            }
+                                            text f"${wcol.short_date} · ${wcol.event_count} 项" { style: "text-[11px] text-muted-foreground" }
+                                            if wcol.event_count == 0 {
+                                                text "空闲" { style: "text-xs text-muted-foreground/50 py-6 text-center" }
+                                            }
+                                            if wcol.ev1_text != "" {
+                                                col {
+                                                    style: week_ev_box
+                                                    text wcol.ev1_text { style: if wcol.ev1_cat == "meeting" { pill_meeting } else if wcol.ev1_cat == "personal" { pill_personal } else if wcol.ev1_cat == "important" { pill_important } else if wcol.ev1_cat == "focus" { pill_focus } else { pill_work } }
+                                                    if wcol.ev1_loc != "" {
+                                                        text wcol.ev1_loc { style: "text-[10px] text-muted-foreground truncate pl-1" }
+                                                    }
+                                                }
+                                            }
+                                            if wcol.ev2_text != "" {
+                                                col {
+                                                    style: week_ev_box
+                                                    text wcol.ev2_text { style: if wcol.ev2_cat == "meeting" { pill_meeting } else if wcol.ev2_cat == "personal" { pill_personal } else if wcol.ev2_cat == "important" { pill_important } else if wcol.ev2_cat == "focus" { pill_focus } else { pill_work } }
+                                                    if wcol.ev2_loc != "" {
+                                                        text wcol.ev2_loc { style: "text-[10px] text-muted-foreground truncate pl-1" }
+                                                    }
+                                                }
+                                            }
+                                            if wcol.ev3_text != "" {
+                                                col {
+                                                    style: week_ev_box
+                                                    text wcol.ev3_text { style: if wcol.ev3_cat == "meeting" { pill_meeting } else if wcol.ev3_cat == "personal" { pill_personal } else if wcol.ev3_cat == "important" { pill_important } else if wcol.ev3_cat == "focus" { pill_focus } else { pill_work } }
+                                                    if wcol.ev3_loc != "" {
+                                                        text wcol.ev3_loc { style: "text-[10px] text-muted-foreground truncate pl-1" }
+                                                    }
+                                                }
+                                            }
+                                            if wcol.ev4_text != "" {
+                                                col {
+                                                    style: week_ev_box
+                                                    text wcol.ev4_text { style: if wcol.ev4_cat == "meeting" { pill_meeting } else if wcol.ev4_cat == "personal" { pill_personal } else if wcol.ev4_cat == "important" { pill_important } else if wcol.ev4_cat == "focus" { pill_focus } else { pill_work } }
+                                                    if wcol.ev4_loc != "" {
+                                                        text wcol.ev4_loc { style: "text-[10px] text-muted-foreground truncate pl-1" }
+                                                    }
+                                                }
+                                            }
+                                            if wcol.more_count > 0 {
+                                                button f"查看全部 (+${wcol.more_count})" {
+                                                    onclick: .SelectDay(wcol.date, wcol.ymd)
+                                                    variant: "ghost"
+                                                    style: "h-6 w-full border-0 rounded text-[11px] text-primary hover:bg-primary/10"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ── View C: Focused Single-Day Timeline View ─────────
+                        if .store.view_mode == "day" {
                             col {
-                                style: "gap-1"
-                                text "结束（YYYY-MM-DD HH:mm）" { style: form_label }
-                                input {
-                                    value: .store.f_end
-                                    oninput: .FormEnd
-                                    placeholder: "2026-01-01 10:00"
-                                    style: form_input
+                                style: panel_card_lg
+                                row {
+                                    style: "w-full items-center justify-between pb-2 border-b border-border"
+                                    col {
+                                        style: "gap-0.5"
+                                        text f"${.store.selected_date} 日程安排" { style: "text-base font-bold text-foreground" }
+                                        text f"共 ${.visible_day_events.len()} 条日程 · 点击下方快捷时段快速新建" { style: caption_text }
+                                    }
+                                    row {
+                                        style: "w-auto items-center gap-1.5"
+                                        button "+ 09:00" {
+                                            onclick: .OpenCreateAt(.store.selected_date, "09:00")
+                                            variant: "ghost"
+                                            style: chip_off
+                                        }
+                                        button "+ 14:00" {
+                                            onclick: .OpenCreateAt(.store.selected_date, "14:00")
+                                            variant: "ghost"
+                                            style: chip_off
+                                        }
+                                        button "+ 19:00" {
+                                            onclick: .OpenCreateAt(.store.selected_date, "19:00")
+                                            variant: "ghost"
+                                            style: chip_off
+                                        }
+                                    }
                                 }
-                            }
-                            col {
-                                style: "gap-1"
-                                text "备注" { style: form_label }
-                                textarea {
-                                    value: .store.f_notes
-                                    oninput: .FormNotes
-                                    placeholder: "备注（可选）"
-                                    style: "w-full h-16 rounded-md border border-border bg-background px-2.5 py-1.5 text-sm text-foreground outline-none focus:ring-1 focus:ring-primary resize-none"
-                                }
-                            }
-                            if .store.store_err == "recovery_unproven" {
-                                text "保存失败：存储身份未能证明，写入已拒绝（输入已保留）。请以 AUTO_CALENDAR_RECOVERY_CONSENT=accept-scan 重启以受控恢复。" { style: "text-xs text-destructive" }
-                            } else {
-                                if .store.store_err != "" {
-                                    text f"保存失败：${.store.store_err}（输入已保留，请修正后重试）" { style: "text-xs text-destructive" }
-                                }
-                            }
-                            row {
-                                style: "w-full justify-end gap-2 pt-1"
-                                button "取消" {
-                                    onclick: .CancelForm
-                                    variant: "ghost"
-                                    style: "px-3 py-1.5 text-xs font-medium rounded-lg text-muted-foreground hover:bg-accent bg-transparent transition-colors"
-                                }
-                                if .store.form_mode == "edit" {
-                                    button "保存修改" {
-                                        onclick: .SaveForm
-                                        style: "px-3 py-1.5 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
+                                if .visible_day_events.len() == 0 {
+                                    col {
+                                        style: "w-full py-12 items-center justify-center gap-2"
+                                        text "这一天还没有安排" { style: "text-sm font-medium text-muted-foreground" }
+                                        button "安排第一条日程" {
+                                            onclick: .OpenCreate
+                                            style: primary_btn
+                                        }
                                     }
                                 } else {
-                                    button "保存" {
-                                        onclick: .SaveForm
-                                        style: "px-3 py-1.5 text-xs font-semibold rounded-lg bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
+                                    col {
+                                        style: "w-full gap-2"
+                                        for ev in .visible_day_events {
+                                            row {
+                                                style: "w-full items-start justify-between gap-3 p-3 rounded-xl border border-border bg-background hover:border-primary/40 transition-colors"
+                                                col {
+                                                    style: "flex-1 min-w-0 gap-1"
+                                                    row {
+                                                        style: "w-auto items-center gap-2"
+                                                        text ev.category_label { style: if ev.category == "meeting" { tag_meeting } else if ev.category == "personal" { tag_personal } else if ev.category == "important" { tag_important } else if ev.category == "focus" { tag_focus } else { tag_work } }
+                                                        text ev.time_range { style: "text-xs font-semibold text-primary" }
+                                                        if ev.recurrence_label != "" {
+                                                            text ev.recurrence_label { style: meta_chip }
+                                                        }
+                                                        if ev.reminder_label != "" {
+                                                            text ev.reminder_label { style: meta_chip }
+                                                        }
+                                                    }
+                                                    text ev.title { style: "text-sm font-semibold text-foreground" }
+                                                    if ev.location != "" {
+                                                        text f"地点：${ev.location}" { style: "text-xs text-muted-foreground" }
+                                                    }
+                                                    if ev.notes != "" {
+                                                        text ev.notes { style: "text-xs text-muted-foreground" }
+                                                    }
+                                                }
+                                                row {
+                                                    style: "w-auto items-center gap-1 shrink-0"
+                                                    button "编辑" {
+                                                        onclick: .OpenEdit(ev.id, .store.store_rev, ev.title, ev.series_start, ev.series_end, ev.notes)
+                                                        variant: "ghost"
+                                                        style: ghost_btn
+                                                    }
+                                                    button "删除" {
+                                                        onclick: .DeleteEvent(ev.id, .store.store_rev)
+                                                        variant: "ghost"
+                                                        style: danger_btn
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ── View D: Chronological Agenda & Global Search View ─
+                        if .store.view_mode == "agenda" {
+                            col {
+                                style: panel_card_lg
+                                row {
+                                    style: "w-full items-center justify-between pb-2 border-b border-border"
+                                    if .store.search_active {
+                                        text f"搜索「${.store.search_query}」共命中 ${.visible_agenda_events.len()} 条日程" { style: "text-sm font-bold text-foreground" }
+                                        button "退出搜索" {
+                                            onclick: .ClearSearch
+                                            variant: "ghost"
+                                            style: ghost_btn
+                                        }
+                                    } else {
+                                        text f"日程清单 · 共 ${.visible_agenda_events.len()} 条" { style: "text-sm font-bold text-foreground" }
+                                        text f"当前查看：${.store.year}年${.store.month}月" { style: caption_text }
+                                    }
+                                }
+                                if .visible_agenda_events.len() == 0 {
+                                    col {
+                                        style: "w-full py-10 items-center justify-center gap-1.5"
+                                        text "暂无匹配日程" { style: "text-sm font-medium text-muted-foreground" }
+                                        text "可尝试切换月份、清空搜索词或勾选左侧日历分类。" { style: caption_text }
+                                    }
+                                } else {
+                                    col {
+                                        style: "w-full gap-2"
+                                        for ev in .visible_agenda_events {
+                                            row {
+                                                style: event_list_item
+                                                row {
+                                                    style: "flex-1 min-w-0 items-center gap-3"
+                                                    col {
+                                                        style: "w-28 shrink-0 gap-0.5"
+                                                        text ev.day_date { style: if ev.is_today { "text-xs font-bold text-primary" } else { "text-xs font-semibold text-foreground" } }
+                                                        text ev.time_range { style: "text-[11px] text-muted-foreground" }
+                                                    }
+                                                    col {
+                                                        style: "flex-1 min-w-0 gap-0.5"
+                                                        row {
+                                                            style: "w-auto items-center gap-1.5"
+                                                            text ev.category_label { style: if ev.category == "meeting" { tag_meeting } else if ev.category == "personal" { tag_personal } else if ev.category == "important" { tag_important } else if ev.category == "focus" { tag_focus } else { tag_work } }
+                                                            text ev.title { style: "text-sm font-medium text-foreground truncate" }
+                                                            if ev.recurrence_label != "" {
+                                                                text ev.recurrence_label { style: meta_chip_primary }
+                                                            }
+                                                        }
+                                                        if ev.location != "" || ev.notes != "" {
+                                                            text f"${ev.location} ${ev.notes}" { style: "text-xs text-muted-foreground truncate" }
+                                                        }
+                                                    }
+                                                }
+                                                row {
+                                                    style: "w-auto items-center gap-1 shrink-0"
+                                                    button "跳转" {
+                                                        onclick: .JumpToDate(ev.day_date, ev.start_ymd)
+                                                        variant: "ghost"
+                                                        style: ghost_btn
+                                                    }
+                                                    button "编辑" {
+                                                        onclick: .OpenEdit(ev.id, .store.store_rev, ev.title, ev.series_start, ev.series_end, ev.notes)
+                                                        variant: "ghost"
+                                                        style: ghost_btn
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    FpScheduleTasksPanel (
-                        date_label: .store.selected_date,
-                        draft_title: .store.wi_draft_title,
-                        tasks: .store.wi_tasks,
-                        loading: .store.wi_loading,
-                        error_msg: .store.wi_error,
-                        on_draft_edit: .WiDraftEdit,
-                        on_create: .WiCreate,
-                        on_toggle_done: .WiToggleDone,
-                        on_reschedule_next_day: .WiRescheduleNextDay,
-                        on_retry: .WiRetry,
-                    )
-                }
-
-                // Settings popup (015-notes style)
-                if .store.show_settings {
+                    // ── Pane 3: Right Inspector + Rich Event Form + AutoTodo ─
                     col {
-                        style: "mt-4 p-3.5 bg-card border border-border rounded-xl gap-3 shadow-lg"
+                        style: "w-[280px] shrink-0 bg-card border-l border-border p-3 gap-3"
+
+                        // Selected-day events header
                         row {
-                            style: "items-center justify-between"
-                            text "Settings" { style: "text-xs font-semibold text-foreground uppercase tracking-wider" }
-                            button "✕" {
-                                onclick: .ToggleSettings
-                                variant: "ghost"
-                                style: "text-xs text-muted-foreground hover:text-foreground w-5 h-5 flex items-center justify-center rounded bg-transparent transition-colors"
-                            }
+                            style: "w-full items-center justify-between gap-2"
+                            text f"${.store.selected_date} 的事件" { style: "text-xs font-semibold text-foreground uppercase tracking-wider" }
+                            text f"${.visible_day_events.len()} 条" { style: caption_text }
                         }
-                        col {
-                            style: "gap-1.5"
-                            text "Theme" { style: settings_label }
-                            row {
-                                style: "gap-2"
-                                if .store.dark_mode {
-                                    button "🌙 Dark" {
-                                        onclick: .SetTheme("dark")
-                                        style: theme_btn_active
+
+                        // Rich Event Form (create/edit — keeps draft verbatim on failed save)
+                        if .store.form_open {
+                            col {
+                                style: "w-full p-3 bg-muted/30 border border-border rounded-xl gap-2"
+                                row {
+                                    style: "w-full items-center justify-between"
+                                    if .store.form_mode == "edit" {
+                                        text "编辑事件" { style: "text-xs font-bold text-foreground uppercase tracking-wider" }
+                                    } else {
+                                        text "新建事件" { style: "text-xs font-bold text-foreground uppercase tracking-wider" }
                                     }
-                                    button "☀ Light" {
-                                        onclick: .SetTheme("light")
-                                        variant: "ghost"
-                                        style: theme_btn_idle
+                                    if .store.f_all_day {
+                                        button "全天：开" {
+                                            onclick: .FormToggleAllDay
+                                            variant: "ghost"
+                                            style: chip_on
+                                        }
+                                    } else {
+                                        button "全天：关" {
+                                            onclick: .FormToggleAllDay
+                                            variant: "ghost"
+                                            style: chip_off
+                                        }
                                     }
+                                }
+
+                                // Primary inputs FIRST (preserves order for automated UI drivers)
+                                col {
+                                    style: "gap-1"
+                                    text "标题" { style: form_label }
+                                    input {
+                                        value: .store.f_title
+                                        oninput: .FormTitle
+                                        placeholder: "事件标题"
+                                        style: form_input
+                                    }
+                                }
+                                col {
+                                    style: "gap-1"
+                                    text "开始（YYYY-MM-DD HH:mm）" { style: form_label }
+                                    input {
+                                        value: .store.f_start
+                                        oninput: .FormStart
+                                        placeholder: "2026-01-01 09:00"
+                                        style: form_input
+                                    }
+                                }
+                                col {
+                                    style: "gap-1"
+                                    text "结束（YYYY-MM-DD HH:mm）" { style: form_label }
+                                    input {
+                                        value: .store.f_end
+                                        oninput: .FormEnd
+                                        placeholder: "2026-01-01 10:00"
+                                        style: form_input
+                                    }
+                                }
+                                row {
+                                    style: "w-full items-center gap-1"
+                                    button "30分" { onclick: .FormDuration("30m"), variant: "ghost", style: chip_off }
+                                    button "1小时" { onclick: .FormDuration("1h"), variant: "ghost", style: chip_off }
+                                    button "2小时" { onclick: .FormDuration("2h"), variant: "ghost", style: chip_off }
+                                    button "全天" { onclick: .FormDuration("all_day"), variant: "ghost", style: if .store.f_all_day { chip_on } else { chip_off } }
+                                }
+
+                                // Notes
+                                col {
+                                    style: "gap-1"
+                                    text "备注" { style: form_label }
+                                    textarea {
+                                        value: .store.f_notes
+                                        oninput: .FormNotes
+                                        placeholder: "备注（可选）"
+                                        style: "w-full h-14 rounded-lg border border-border bg-background px-2.5 py-1.5 text-sm text-foreground outline-none focus:ring-1 focus:ring-primary resize-none"
+                                    }
+                                }
+
+                                // Category selector
+                                col {
+                                    style: "gap-1"
+                                    text "日历分类" { style: form_label }
+                                    row {
+                                        style: "w-full items-center gap-1"
+                                        button "工作" { onclick: .FormCategory("work"), variant: "ghost", style: if .store.f_category == "work" { chip_on } else { chip_off } }
+                                        button "会议" { onclick: .FormCategory("meeting"), variant: "ghost", style: if .store.f_category == "meeting" { chip_on } else { chip_off } }
+                                        button "个人" { onclick: .FormCategory("personal"), variant: "ghost", style: if .store.f_category == "personal" { chip_on } else { chip_off } }
+                                        button "重要" { onclick: .FormCategory("important"), variant: "ghost", style: if .store.f_category == "important" { chip_on } else { chip_off } }
+                                        button "学习" { onclick: .FormCategory("focus"), variant: "ghost", style: if .store.f_category == "focus" { chip_on } else { chip_off } }
+                                    }
+                                }
+
+                                // Location
+                                col {
+                                    style: "gap-1"
+                                    text "地点 / 会议链接" { style: form_label }
+                                    input {
+                                        value: .store.f_location
+                                        oninput: .FormLocation
+                                        placeholder: "会议室或链接（可选）"
+                                        style: form_input
+                                    }
+                                }
+
+                                // Recurrence selector
+                                col {
+                                    style: "gap-1"
+                                    text "重复规则" { style: form_label }
+                                    row {
+                                        style: "w-full items-center gap-1"
+                                        button "无" { onclick: .FormRecurrence(""), variant: "ghost", style: if .store.f_recurrence == "" { chip_on } else { chip_off } }
+                                        button "每天" { onclick: .FormRecurrence("daily"), variant: "ghost", style: if .store.f_recurrence == "daily" { chip_on } else { chip_off } }
+                                        button "每周" { onclick: .FormRecurrence("weekly"), variant: "ghost", style: if .store.f_recurrence == "weekly" { chip_on } else { chip_off } }
+                                        button "工作日" { onclick: .FormRecurrence("weekdays"), variant: "ghost", style: if .store.f_recurrence == "weekdays" { chip_on } else { chip_off } }
+                                        button "每月" { onclick: .FormRecurrence("monthly"), variant: "ghost", style: if .store.f_recurrence == "monthly" { chip_on } else { chip_off } }
+                                        button "每年" { onclick: .FormRecurrence("yearly"), variant: "ghost", style: if .store.f_recurrence == "yearly" { chip_on } else { chip_off } }
+                                    }
+                                }
+
+                                if .store.f_recurrence != "" {
+                                    col {
+                                        style: "gap-1"
+                                        text "重复截止日（可选，YYYY-MM-DD）" { style: form_label }
+                                        input {
+                                            value: .store.f_recurrence_until
+                                            oninput: .FormRecurrenceUntil
+                                            placeholder: "2027-12-31"
+                                            style: form_input
+                                        }
+                                    }
+                                }
+
+                                // Reminder selector
+                                col {
+                                    style: "gap-1"
+                                    text "提醒" { style: form_label }
+                                    row {
+                                        style: "w-full items-center gap-1"
+                                        button "无" { onclick: .FormReminder(-1), variant: "ghost", style: if .store.f_reminder_min == -1 { chip_on } else { chip_off } }
+                                        button "准时" { onclick: .FormReminder(0), variant: "ghost", style: if .store.f_reminder_min == 0 { chip_on } else { chip_off } }
+                                        button "15分" { onclick: .FormReminder(15), variant: "ghost", style: if .store.f_reminder_min == 15 { chip_on } else { chip_off } }
+                                        button "1小时" { onclick: .FormReminder(60), variant: "ghost", style: if .store.f_reminder_min == 60 { chip_on } else { chip_off } }
+                                        button "1天" { onclick: .FormReminder(1440), variant: "ghost", style: if .store.f_reminder_min == 1440 { chip_on } else { chip_off } }
+                                    }
+                                }
+
+                                if .store.store_err == "recovery_unproven" {
+                                    text "保存失败：存储身份未能证明，写入已拒绝（输入已保留）。请以 AUTO_CALENDAR_RECOVERY_CONSENT=accept-scan 重启以受控恢复。" { style: "text-xs text-destructive" }
                                 } else {
-                                    button "🌙 Dark" {
-                                        onclick: .SetTheme("dark")
-                                        variant: "ghost"
-                                        style: theme_btn_idle
+                                    if .store.store_err != "" {
+                                        text f"保存失败：${.store.store_err}（输入已保留，请修正后重试）" { style: "text-xs text-destructive" }
                                     }
-                                    button "☀ Light" {
-                                        onclick: .SetTheme("light")
-                                        style: theme_btn_active
+                                }
+
+                                row {
+                                    style: "w-full justify-end gap-2 pt-1"
+                                    button "取消" {
+                                        onclick: .CancelForm
+                                        variant: "ghost"
+                                        style: ghost_btn
+                                    }
+                                    if .store.form_mode == "edit" {
+                                        button "保存修改" {
+                                            onclick: .SaveForm
+                                            style: primary_btn
+                                        }
+                                    } else {
+                                        button "保存" {
+                                            onclick: .SaveForm
+                                            style: primary_btn
+                                        }
                                     }
                                 }
                             }
                         }
-                        col {
-                            style: "gap-1.5"
-                            text "Accent Color" { style: settings_label }
-                            row {
-                                style: "items-center gap-3 py-1"
-                                button "" { onclick: .SetAccent("indigo"), style: if .store.accent_color == "indigo" { "w-6 h-6 p-0 rounded-full bg-indigo-500 ring-2 ring-offset-2 ring-offset-card ring-primary" } else { "w-6 h-6 p-0 rounded-full bg-indigo-500 hover:scale-110 transition-transform" } }
-                                button "" { onclick: .SetAccent("coral"), style: if .store.accent_color == "coral" { "w-6 h-6 p-0 rounded-full bg-rose-500 ring-2 ring-offset-2 ring-offset-card ring-primary" } else { "w-6 h-6 p-0 rounded-full bg-rose-500 hover:scale-110 transition-transform" } }
-                                button "" { onclick: .SetAccent("ocean"), style: if .store.accent_color == "ocean" { "w-6 h-6 p-0 rounded-full bg-sky-500 ring-2 ring-offset-2 ring-offset-card ring-primary" } else { "w-6 h-6 p-0 rounded-full bg-sky-500 hover:scale-110 transition-transform" } }
-                                button "" { onclick: .SetAccent("sage"), style: if .store.accent_color == "sage" { "w-6 h-6 p-0 rounded-full bg-emerald-500 ring-2 ring-offset-2 ring-offset-card ring-primary" } else { "w-6 h-6 p-0 rounded-full bg-emerald-500 hover:scale-110 transition-transform" } }
-                                button "" { onclick: .SetAccent("amber"), style: if .store.accent_color == "amber" { "w-6 h-6 p-0 rounded-full bg-amber-500 ring-2 ring-offset-2 ring-offset-card ring-primary" } else { "w-6 h-6 p-0 rounded-full bg-amber-500 hover:scale-110 transition-transform" } }
+
+                        // Selected-day event cards
+                        if .visible_day_events.len() == 0 {
+                            text "无事件" { style: "text-sm text-muted-foreground py-2" }
+                        } else {
+                            col {
+                                style: "w-full gap-2"
+                                for ev in .visible_day_events {
+                                    col {
+                                        style: "w-full p-2.5 rounded-xl border border-border bg-background gap-1"
+                                        row {
+                                            style: "w-full items-center justify-between gap-1.5"
+                                            row {
+                                                style: "w-auto items-center gap-1.5 min-w-0"
+                                                text ev.category_label { style: if ev.category == "meeting" { tag_meeting } else if ev.category == "personal" { tag_personal } else if ev.category == "important" { tag_important } else if ev.category == "focus" { tag_focus } else { tag_work } }
+                                                text ev.time_range { style: "text-[11px] font-medium text-muted-foreground truncate" }
+                                            }
+                                            row {
+                                                style: "w-auto items-center gap-0.5 shrink-0"
+                                                button "编辑" {
+                                                    onclick: .OpenEdit(ev.id, .store.store_rev, ev.title, ev.series_start, ev.series_end, ev.notes)
+                                                    variant: "ghost"
+                                                    style: ghost_btn
+                                                }
+                                                button "删除" {
+                                                    onclick: .DeleteEvent(ev.id, .store.store_rev)
+                                                    variant: "ghost"
+                                                    style: danger_btn
+                                                }
+                                            }
+                                        }
+                                        text ev.title { style: "text-sm font-semibold text-foreground" }
+                                        if ev.location != "" {
+                                            text f"📍 ${ev.location}" { style: "text-xs text-muted-foreground" }
+                                        }
+                                        if ev.recurrence_label != "" || ev.reminder_label != "" {
+                                            row {
+                                                style: "w-auto items-center gap-1.5"
+                                                if ev.recurrence_label != "" {
+                                                    text f"↻ ${ev.recurrence_label}" { style: meta_chip_primary }
+                                                }
+                                                if ev.reminder_label != "" {
+                                                    text f"🔔 ${ev.reminder_label}" { style: meta_chip }
+                                                }
+                                            }
+                                        }
+                                        if ev.notes != "" {
+                                            text ev.notes { style: "text-xs text-muted-foreground" }
+                                        }
+                                    }
+                                }
                             }
                         }
+
+                        // Embedded AutoTodo WorkItems FeaturePack (TODO-009 fail-closed isolated)
+                        FpScheduleTasksPanel (
+                            date_label: .store.selected_date,
+                            draft_title: .store.wi_draft_title,
+                            tasks: .store.wi_tasks,
+                            loading: .store.wi_loading,
+                            error_msg: .store.wi_error,
+                            on_draft_edit: .WiDraftEdit,
+                            on_create: .WiCreate,
+                            on_toggle_done: .WiToggleDone,
+                            on_reschedule_next_day: .WiRescheduleNextDay,
+                            on_retry: .WiRetry,
+                        )
                     }
                 }
+            }
+        }
+    }
 
-                // Footer: Settings button in bottom-left + selected date display
-                row {
-                    style: "w-full items-center justify-between mt-4 pt-3 border-t border-border"
-                    button "⚙ Settings" {
-                        onclick: .ToggleSettings
-                        variant: "ghost"
-                        style: if .store.show_settings {
-                            "px-2.5 py-1.5 text-xs font-medium rounded-lg bg-accent text-primary transition-colors"
-                        } else {
-                            "px-2.5 py-1.5 text-xs font-medium rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground bg-transparent transition-colors"
-                        }
+    // 桌面 Dashboard 小组件卡片（PLAN-024 活渲染面）：今日日期 + 当日行程速览
+    view mini {
+        // dashboard span: 3
+        col {
+            style: "w-full h-full items-center justify-center p-3"
+            row {
+                style: "items-center justify-center gap-3 w-full"
+                col {
+                    style: "items-center gap-0.5 w-20 shrink-0"
+                    text f"${.store.year}年${.store.month}月" {
+                        style: "text-[11px] font-medium text-primary text-center"
                     }
-                    text f"Selected: ${.store.selected_date}" {
-                        style: caption_text
+                    text f"${.visible_day_events.len()}" {
+                        style: "text-3xl font-bold text-foreground tabular-nums text-center leading-tight"
+                    }
+                    text "今日日程" {
+                        style: "text-[11px] text-muted-foreground text-center"
+                    }
+                }
+                col {
+                    style: "flex-1 min-w-0 gap-1"
+                    if .visible_day_events.len() == 0 {
+                        text "今日暂无安排" {
+                            style: "text-xs text-muted-foreground"
+                        }
+                    } else {
+                        for ev in .visible_day_events {
+                            row {
+                                key: ev.key
+                                style: "w-full items-center gap-1.5 min-w-0"
+                                text ev.time_label {
+                                    style: "text-[11px] font-medium text-primary shrink-0"
+                                }
+                                text ev.title {
+                                    style: "text-xs text-foreground truncate flex-1"
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -365,25 +1177,26 @@ widget App {
             .accent_color = .store.accent_color
         }
 
-        .PrevMonth -> {
-            store.PrevMonth()
-        }
-
-        .NextMonth -> {
-            store.NextMonth()
-        }
-
-        .Today -> {
-            store.Today()
-        }
-
-        .SelectDay(date, day_ymd) -> {
-            store.SelectDay(date, day_ymd)
-        }
-
-        .ToggleSettings -> {
-            store.ToggleSettings()
-        }
+        .PrevMonth -> { store.PrevMonth() }
+        .NextMonth -> { store.NextMonth() }
+        .PrevPeriod -> { store.PrevPeriod() }
+        .NextPeriod -> { store.NextPeriod() }
+        .Today -> { store.Today() }
+        .SelectDay(date, day_ymd) -> { store.SelectDay(date, day_ymd) }
+        .SetView(vm) -> { store.SetView(vm) }
+        .SetWeekStart(ws) -> { store.SetWeekStart(ws) }
+        .ToggleWeekNumbers -> { store.ToggleWeekNumbers() }
+        .ToggleCategory(cat) -> { store.ToggleCategory(cat) }
+        .ShowAllCategories -> { store.ShowAllCategories() }
+        .SetSearchQuery(q) -> { store.SetSearchQuery(q) }
+        .RunSearch -> { store.RunSearch() }
+        .ClearSearch -> { store.ClearSearch() }
+        .JumpToDate(date, day_ymd) -> { store.JumpToDate(date, day_ymd) }
+        .ToggleSettings -> { store.ToggleSettings() }
+        .ToggleIcsPanel -> { store.ToggleIcsPanel() }
+        .ExportIcs -> { store.ExportIcs() }
+        .IcsDraftEdit(v) -> { store.IcsDraftEdit(v) }
+        .ImportIcs -> { store.ImportIcs() }
 
         .ToggleDarkMode -> {
             store.ToggleDarkMode()
@@ -400,60 +1213,27 @@ widget App {
             .accent_color = .store.accent_color
         }
 
-        .OpenCreate -> {
-            store.OpenCreate()
-        }
-
-        .OpenEdit(id, expected_rev, title, start, end, notes) -> {
-            store.OpenEdit(id, expected_rev, title, start, end, notes)
-        }
-
-        .FormTitle(v) -> {
-            store.FormTitle(v)
-        }
-
-        .FormStart(v) -> {
-            store.FormStart(v)
-        }
-
-        .FormEnd(v) -> {
-            store.FormEnd(v)
-        }
-
-        .FormNotes(v) -> {
-            store.FormNotes(v)
-        }
-
-        .CancelForm -> {
-            store.CancelForm()
-        }
-
-        .SaveForm -> {
-            store.SaveForm()
-        }
-
-        .DeleteEvent(id, expected_rev) -> {
-            store.DeleteEvent(id, expected_rev)
-        }
-
-        .WiDraftEdit(v) -> {
-            store.WiDraftEdit(v)
-        }
-
-        .WiCreate -> {
-            store.WiCreate()
-        }
-
-        .WiToggleDone(item_id) -> {
-            store.WiToggleDone(item_id)
-        }
-
-        .WiRescheduleNextDay(item_id) -> {
-            store.WiRescheduleNextDay(item_id)
-        }
-
-        .WiRetry -> {
-            store.WiRetry()
-        }
+        .OpenCreate -> { store.OpenCreate() }
+        .OpenCreateAt(date_str, hhmm) -> { store.OpenCreateAt(date_str, hhmm) }
+        .OpenEdit(id, expected_rev, title, start, end, notes) -> { store.OpenEdit(id, expected_rev, title, start, end, notes) }
+        .FormTitle(v) -> { store.FormTitle(v) }
+        .FormStart(v) -> { store.FormStart(v) }
+        .FormEnd(v) -> { store.FormEnd(v) }
+        .FormNotes(v) -> { store.FormNotes(v) }
+        .FormToggleAllDay -> { store.FormToggleAllDay() }
+        .FormDuration(preset) -> { store.FormDuration(preset) }
+        .FormCategory(cat) -> { store.FormCategory(cat) }
+        .FormLocation(v) -> { store.FormLocation(v) }
+        .FormRecurrence(rec) -> { store.FormRecurrence(rec) }
+        .FormRecurrenceUntil(v) -> { store.FormRecurrenceUntil(v) }
+        .FormReminder(rem) -> { store.FormReminder(rem) }
+        .CancelForm -> { store.CancelForm() }
+        .SaveForm -> { store.SaveForm() }
+        .DeleteEvent(id, expected_rev) -> { store.DeleteEvent(id, expected_rev) }
+        .WiDraftEdit(v) -> { store.WiDraftEdit(v) }
+        .WiCreate -> { store.WiCreate() }
+        .WiToggleDone(item_id) -> { store.WiToggleDone(item_id) }
+        .WiRescheduleNextDay(item_id) -> { store.WiRescheduleNextDay(item_id) }
+        .WiRetry -> { store.WiRetry() }
     }
 }

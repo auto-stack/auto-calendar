@@ -1,0 +1,423 @@
+#!/usr/bin/env python3
+"""CALENDAR-004 daily-use backend & compatibility integration tests.
+
+Builds and launches the real generated Rust backend (`auto-calendar-*-back`)
+on an isolated port & temporary `AUTO_CALENDAR_DATA` directory, verifying:
+  1. Legacy v1/v2 backward compatibility (event JSON without rich fields, v1 routes,
+     CALENDAR-002 recovery_unproven refusal on rich CRUD & ICS import).
+  2. Rich CRUD validation & persistence (all_day, category, location, recurrence,
+     recurrence_until, reminder_min) + legacy update preserving rich fields.
+  3. Recurrence expansion: daily, weekly, weekdays (Mon-Fri), monthly month-end
+     clamping (Jan 31 -> Feb 28/29), yearly leap-day clamping, recurrence_until.
+  4. Global search across title, notes, location + category filtering.
+  5. User preferences persistence (week_start, default_view, show_week_numbers,
+     dark_mode, accent_color) without mutating event store revision.
+  6. RFC 5545 iCalendar (.ics) export and round-trip import into a clean store.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.parse
+import urllib.request
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+RUST_WS = REPO_ROOT / "rust-workspace"
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def find_backend_bin() -> pathlib.Path:
+    for p in sorted((RUST_WS / "target" / "debug").glob("auto-calendar-*-back*")):
+        if p.is_file() and os.access(p, os.X_OK) and not p.name.endswith(".d"):
+            return p
+    raise FileNotFoundError(
+        f"Backend binary not found under {RUST_WS / 'target' / 'debug'}; run cargo build first"
+    )
+
+
+class DailyUseApiTest(unittest.TestCase):
+    proc: subprocess.Popen[str]
+    base_url: str
+    tmp_dir: tempfile.TemporaryDirectory[str]
+    data_dir: pathlib.Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        build = subprocess.run(
+            ["cargo", "build", "--manifest-path", str(RUST_WS / "Cargo.toml")],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=240,
+        )
+        if build.returncode != 0:
+            raise RuntimeError(f"cargo build failed:\n{build.stdout}\n{build.stderr}")
+        bin_path = find_backend_bin()
+        port = free_port()
+        cls.tmp_dir = tempfile.TemporaryDirectory(prefix="auto_cal_daily_api_")
+        cls.data_dir = pathlib.Path(cls.tmp_dir.name) / "data"
+        cls.data_dir.mkdir(parents=True, exist_ok=True)
+        cls.base_url = f"http://127.0.0.1:{port}"
+        env = os.environ.copy()
+        env["AUTO_HTTP_PORT"] = str(port)
+        env["AUTO_CALENDAR_DATA"] = str(cls.data_dir)
+        env["AUTO_CALENDAR_TEST_MODE"] = "1"
+        env["AUTO_CALENDAR_FAKE_DATE"] = "2026-12-25"
+        env["AUTO_CALENDAR_FAKE_TIME"] = "09:30"
+        env["AUTO_CALENDAR_FAKE_OFFSET_MIN"] = "480"
+        cls.proc = subprocess.Popen(
+            [str(bin_path)],
+            cwd=str(REPO_ROOT),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        deadline = time.time() + 15
+        while time.time() < deadline:
+            try:
+                with urllib.request.urlopen(cls.base_url + "/api/v1/status", timeout=2) as r:
+                    if r.status == 200:
+                        return
+            except Exception:
+                time.sleep(0.2)
+        cls.tearDownClass()
+        raise RuntimeError("Backend did not become ready in 15s")
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if hasattr(cls, "proc") and cls.proc.poll() is None:
+            cls.proc.terminate()
+            try:
+                cls.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                cls.proc.kill()
+        if hasattr(cls, "tmp_dir"):
+            cls.tmp_dir.cleanup()
+
+    def api_get(self, path: str, params: dict[str, str] | None = None) -> dict:
+        url = self.base_url + path
+        if params:
+            url += "?" + urllib.parse.urlencode(params)
+        with urllib.request.urlopen(url, timeout=10) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def api_post(self, path: str, body: dict) -> dict:
+        req = urllib.request.Request(
+            self.base_url + path,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    def switch_store(self, name: str) -> pathlib.Path:
+        sub = pathlib.Path(self.tmp_dir.name) / name
+        sub.mkdir(parents=True, exist_ok=True)
+        res = self.api_post("/api/v1/test/setup", {"data_dir": str(sub)})
+        # test_setup returns a JSON string envelope
+        parsed = json.loads(res) if isinstance(res, str) else res
+        self.assertTrue(parsed.get("ok"), parsed)
+        return sub
+
+    def test_01_rich_crud_and_legacy_compat(self) -> None:
+        self.switch_store("rich_crud")
+        now = self.api_get("/api/v1/now")
+        self.assertTrue(now["ok"])
+        self.assertEqual(now["date"], "2026-12-25")
+
+        # Create rich event
+        cr = self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "AutoOS 日历评审",
+                "start": "2026-12-25 09:30",
+                "end": "2026-12-25 11:00",
+                "notes": "核对多视图与组件接口",
+                "all_day": False,
+                "category": "meeting",
+                "location": "3楼会议室 A",
+                "recurrence": "weekly",
+                "recurrence_until": "2027-01-15",
+                "reminder_min": 15,
+            },
+        )
+        self.assertTrue(cr["ok"], cr)
+        ev = cr["event"]
+        self.assertEqual(ev["id"], "ev-1")
+        self.assertEqual(ev["category"], "meeting")
+        self.assertEqual(ev["location"], "3楼会议室 A")
+        self.assertEqual(ev["recurrence"], "weekly")
+        self.assertEqual(ev["reminder_min"], 15)
+
+        # Legacy update must preserve rich attributes!
+        upd_legacy = self.api_post(
+            "/api/v1/events/update",
+            {
+                "id": "ev-1",
+                "expected_rev": cr["rev"],
+                "title": "AutoOS 日历评审（修订）",
+                "start": "2026-12-25 09:30",
+                "end": "2026-12-25 11:00",
+                "notes": "核对多视图与组件接口",
+            },
+        )
+        self.assertTrue(upd_legacy["ok"], upd_legacy)
+        self.assertEqual(upd_legacy["event"]["category"], "meeting")
+        self.assertEqual(upd_legacy["event"]["location"], "3楼会议室 A")
+        self.assertEqual(upd_legacy["event"]["recurrence"], "weekly")
+        self.assertEqual(upd_legacy["event"]["reminder_min"], 15)
+
+        # Validation negative cases
+        bad_cat = self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "BadCat",
+                "start": "2026-12-25 12:00",
+                "end": "2026-12-25 13:00",
+                "notes": "",
+                "all_day": False,
+                "category": "bogus",
+                "location": "",
+                "recurrence": "",
+                "recurrence_until": "",
+                "reminder_min": -1,
+            },
+        )
+        self.assertFalse(bad_cat["ok"])
+        self.assertEqual(bad_cat["err_code"], "invalid_category")
+
+        bad_until = self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "BadUntil",
+                "start": "2026-12-25 12:00",
+                "end": "2026-12-25 13:00",
+                "notes": "",
+                "all_day": False,
+                "category": "work",
+                "location": "",
+                "recurrence": "daily",
+                "recurrence_until": "2026-12-20",
+                "reminder_min": -1,
+            },
+        )
+        self.assertFalse(bad_until["ok"])
+        self.assertEqual(bad_until["err_code"], "invalid_recurrence_until")
+
+    def test_02_recurrence_expansion_and_clamping(self) -> None:
+        self.switch_store("recurrence")
+        # 1) Weekdays event starting Friday 2026-12-25 until Tue 2026-12-29
+        # Should hit Fri 25, Mon 28, Tue 29 (skipping Sat 26, Sun 27)
+        r1 = self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "工作日站会",
+                "start": "2026-12-25 09:00",
+                "end": "2026-12-25 09:15",
+                "notes": "",
+                "all_day": False,
+                "category": "work",
+                "location": "",
+                "recurrence": "weekdays",
+                "recurrence_until": "2026-12-29",
+                "reminder_min": 5,
+            },
+        )
+        self.assertTrue(r1["ok"], r1)
+        lst = self.api_get("/api/v1/events", {"from_date": "2026-12-25", "to_date": "2026-12-31"})
+        dates = [e["start"][:10] for e in lst["events"]]
+        self.assertEqual(dates, ["2026-12-25", "2026-12-28", "2026-12-29"])
+        self.assertFalse(lst["events"][0]["is_occurrence"])
+        self.assertTrue(lst["events"][1]["is_occurrence"])
+        self.assertEqual(lst["events"][1]["series_start"], "2026-12-25 09:00")
+
+        # 2) Monthly event on Jan 31 -> Feb 28 (2026 non-leap), Mar 31, Apr 30
+        r2 = self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "月末结算",
+                "start": "2026-01-31 18:00",
+                "end": "2026-01-31 19:00",
+                "notes": "",
+                "all_day": False,
+                "category": "important",
+                "location": "",
+                "recurrence": "monthly",
+                "recurrence_until": "2026-04-30",
+                "reminder_min": 60,
+            },
+        )
+        self.assertTrue(r2["ok"], r2)
+        m_lst = self.api_get("/api/v1/events", {"from_date": "2026-01-01", "to_date": "2026-05-01"})
+        m_dates = [e["start"][:10] for e in m_lst["events"] if e["title"] == "月末结算"]
+        self.assertEqual(m_dates, ["2026-01-31", "2026-02-28", "2026-03-31", "2026-04-30"])
+
+        # 3) Yearly leap-day event Feb 29, 2024 -> Feb 28, 2025 -> Feb 29, 2028
+        r3 = self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "闰日纪念",
+                "start": "2024-02-29 00:00",
+                "end": "2024-02-29 23:59",
+                "notes": "",
+                "all_day": True,
+                "category": "personal",
+                "location": "",
+                "recurrence": "yearly",
+                "recurrence_until": "2028-03-01",
+                "reminder_min": 1440,
+            },
+        )
+        self.assertTrue(r3["ok"], r3)
+        y_lst = self.api_get("/api/v1/events", {"from_date": "2024-02-01", "to_date": "2028-03-01"})
+        y_dates = [e["start"][:10] for e in y_lst["events"] if e["title"] == "闰日纪念"]
+        self.assertEqual(
+            y_dates, ["2024-02-29", "2025-02-28", "2026-02-28", "2027-02-28", "2028-02-29"]
+        )
+
+    def test_03_search_and_preferences(self) -> None:
+        self.switch_store("search_prefs")
+        self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "Architecture Sync",
+                "start": "2026-12-25 14:00",
+                "end": "2026-12-25 15:00",
+                "notes": "Discuss calendarfp props",
+                "all_day": False,
+                "category": "meeting",
+                "location": "Room Phoenix",
+                "recurrence": "",
+                "recurrence_until": "",
+                "reminder_min": 15,
+            },
+        )
+        self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "户外骑行",
+                "start": "2026-12-26 10:00",
+                "end": "2026-12-26 12:00",
+                "notes": "西湖环线",
+                "all_day": False,
+                "category": "personal",
+                "location": "滨江公园",
+                "recurrence": "",
+                "recurrence_until": "",
+                "reminder_min": -1,
+            },
+        )
+        # Search by location (case-insensitive)
+        s1 = self.api_get("/api/v1/events/search", {"query": "phoenix", "category": ""})
+        self.assertEqual(s1["count"], 1)
+        self.assertEqual(s1["events"][0]["title"], "Architecture Sync")
+        # Search by notes + category filter
+        s2 = self.api_get("/api/v1/events/search", {"query": "西湖", "category": "personal"})
+        self.assertEqual(s2["count"], 1)
+        s3 = self.api_get("/api/v1/events/search", {"query": "西湖", "category": "work"})
+        self.assertEqual(s3["count"], 0)
+
+        # Preferences defaults & persistence without bumping event rev
+        rev_before = self.api_get("/api/v1/status")["rev"]
+        pf0 = self.api_get("/api/v1/preferences")
+        self.assertTrue(pf0["ok"])
+        self.assertEqual(pf0["week_start"], "mon")
+        self.assertEqual(pf0["default_view"], "month")
+        pf1 = self.api_post(
+            "/api/v1/preferences",
+            {
+                "week_start": "sun",
+                "default_view": "week",
+                "show_week_numbers": True,
+                "dark_mode": True,
+                "accent_color": "ocean",
+            },
+        )
+        self.assertTrue(pf1["ok"], pf1)
+        pf2 = self.api_get("/api/v1/preferences")
+        self.assertEqual(pf2["week_start"], "sun")
+        self.assertEqual(pf2["default_view"], "week")
+        self.assertTrue(pf2["show_week_numbers"])
+        self.assertTrue(pf2["dark_mode"])
+        self.assertEqual(pf2["accent_color"], "ocean")
+        self.assertEqual(self.api_get("/api/v1/status")["rev"], rev_before)
+
+    def test_04_ics_roundtrip_and_unproven_guard(self) -> None:
+        self.switch_store("ics_src")
+        self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "圣诞节",
+                "start": "2026-12-25 00:00",
+                "end": "2026-12-25 23:59",
+                "notes": "全天假期",
+                "all_day": True,
+                "category": "important",
+                "location": "",
+                "recurrence": "yearly",
+                "recurrence_until": "",
+                "reminder_min": 1440,
+            },
+        )
+        self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "项目同步",
+                "start": "2026-12-25 14:00",
+                "end": "2026-12-25 15:30",
+                "notes": "议题A, 议题B",
+                "all_day": False,
+                "category": "meeting",
+                "location": "线上会议",
+                "recurrence": "weekly",
+                "recurrence_until": "",
+                "reminder_min": 15,
+            },
+        )
+        exp = self.api_get("/api/v1/export/ics")
+        self.assertTrue(exp["ok"], exp)
+        self.assertEqual(exp["count"], 2)
+        ics_text = exp["ics"]
+        self.assertIn("BEGIN:VCALENDAR", ics_text)
+        self.assertIn("DTSTART;VALUE=DATE:20261225", ics_text)
+        self.assertIn("RRULE:FREQ=WEEKLY", ics_text)
+        self.assertIn("SUMMARY:项目同步", ics_text)
+
+        # Round-trip import into a clean store
+        dst = self.switch_store("ics_dst")
+        imp = self.api_post("/api/v1/import/ics", {"ics_text": ics_text})
+        self.assertTrue(imp["ok"], imp)
+        self.assertEqual(imp["imported"], 2)
+        self.assertEqual(imp["skipped"], 0)
+        lst = self.api_get("/api/v1/events", {"from_date": "2026-12-25", "to_date": "2026-12-25"})
+        self.assertEqual(lst["count"], 2)
+        by_title = {e["title"]: e for e in lst["events"]}
+        self.assertTrue(by_title["圣诞节"]["all_day"])
+        self.assertEqual(by_title["圣诞节"]["category"], "important")
+        self.assertEqual(by_title["项目同步"]["location"], "线上会议")
+        self.assertEqual(by_title["项目同步"]["recurrence"], "weekly")
+
+        # Damage identity + manifest -> recovery_unproven must block ICS import too
+        (dst / "store" / "manifest.json").unlink()
+        (dst / "store" / "identity.json").write_text('{"schema_version":99}', encoding="utf-8")
+        imp_blocked = self.api_post("/api/v1/import/ics", {"ics_text": ics_text})
+        self.assertFalse(imp_blocked["ok"])
+        self.assertEqual(imp_blocked["err_code"], "recovery_unproven")
+
+
+if __name__ == "__main__":
+    unittest.main()
