@@ -1,29 +1,33 @@
-# auto-calendar：日常可用与应用路线图
+# auto-calendar：日常可用与系统演进路线图
 
-更新：2026-12-25。以 Spec 与真实交付为准，计划目标不表示已实现。
+更新：2026-12-26。以 Spec 与真实交付为准，计划目标不表示已实现。
 
-| 顺序 | 计划 / 成果 | 当前状态与边界 |
+## 里程碑与推进顺序
+
+| 版本 / 顺序 | 计划 / 成果 | 当前状态与边界 |
 |---|---|---|
 | 基础（已完成） | [CALENDAR-001：真实日期与本地事件日历](plans/archived/001-local-events.md) | 已交付归档/r2（7/7）：真实今日、墙钟合同与单次事件本地持久化；F-5 已由 002 关闭。 |
-| 已完成 | [CALENDAR-002：恢复后版本凭据与删除保全](plans/archived/002-recovery-revision-and-deletion.md) | 已交付归档/r1（2026-11-02）：恢复身份 v2（单调水位/墓碑/拒写保全/v1 迁移）生效，四门族全绿。 |
-| 已完成 | [CALENDAR-003：当前 SDK 文件写入确认兼容](plans/archived/003-current-sdk-file-write-confirmation.md) | 已交付归档（2026-11-07）：文件写入/删除回读确认兼容。 |
-| 已完成 | [TODO-009：日程 FeaturePack 扩展与 AutoCalendar 联动](../../auto-todo/docs/plans/archived/009-calendar-work-items-featurepack.md) | 接入 `workitemsfp 0.2.0`（`FpScheduleTasksPanel`）与服务端代理（`/api/v1/work-items/*`），fail-closed 隔离本地事件；规范见 [work-items-panel.md](specs/calendar/work-items-panel.md)。 |
-| 本轮落地 | **CALENDAR-004：日常可用桌面工作台与通用日历组件（`calendarfp 0.1.0`）** | 脱离 448px Demo 卡片，升级为全屏三栏桌面工作台：月/周/日/日程四视图、月格事件可视化、富事件模型（全天/分类色标/地点/重复规则与截止日/提醒/快捷时长）、全局搜索与分类过滤、后端持久化偏好（周一/周日起始、默认视图、周数、主题）、RFC 5545 `.ics` 导入导出；沉淀 `calendarfp 0.1.0`（`MiniCalendarWidget` + `FpCalendarAgendaPanel`）并在主应用真机自用。设计见 [01-autocalendar-product-design.md](design/01-autocalendar-product-design.md)，规范见 [daily-use-workbench.md](specs/calendar/daily-use-workbench.md) 与 [calendar-component-and-featurepack.md](specs/calendar/calendar-component-and-featurepack.md)。 |
-| 后续规划 · Phase 5 | **`calendar.fpack/1` 受管服务与 AutoOS 桌面壳 / AutoNotes 联合装配** | 沿袭 `notes.fpack/1` 与 `work-items.fpack/1`：独立 `calendar-service` 发布件、`fp-policy.json` 按 App 授权（`calendar:read/write/agenda`）、桌面任务栏时钟弹窗消费 `MiniCalendarWidget`、AutoNotes 消费 `FpCalendarAgendaPanel`。 |
-| 后续规划 · Phase 6 | **系统提醒、年视图与日历生态扩展** | 对接 AutoOS 系统通知守护进程实现后台到期提醒；支持年视图概览、农历/法定节假日数据包、重复事件单次例外（`EXDATE`）与拖拽改期。 |
-| 后续规划 · Phase 7 | **外部同步与大规模存储升级** | CalDAV / `.ics` 订阅双向同步、千级以上事件 SQLite 仓储迁移（保留 v2 恢复身份语义与自动导入）、tz 数据库接入后的时刻级 DST 校验。 |
+| 基础（已完成） | [CALENDAR-002：恢复后版本凭据与删除保全](plans/archived/002-recovery-revision-and-deletion.md) | 已交付归档/r1（2026-11-02）：恢复身份 v2（单调水位/墓碑/拒写保全/v1 迁移）生效，四门族全绿。 |
+| 基础（已完成） | [CALENDAR-003：当前 SDK 文件写入确认兼容](plans/archived/003-current-sdk-file-write-confirmation.md) | 已交付归档（2026-11-07）：文件写入/删除回读确认兼容。 |
+| 基础（已完成） | [TODO-009：日程 FeaturePack 扩展与 AutoCalendar 联动](../../auto-todo/docs/plans/archived/009-calendar-work-items-featurepack.md) | 已交付：接入 `workitemsfp 0.2.0`（`FpScheduleTasksPanel`）与服务端代理（`/api/v1/work-items/*`），fail-closed 隔离本地事件；规范见 [work-items-panel.md](specs/calendar/work-items-panel.md)。 |
+| **v0.1.0（已发布里程碑）** | **CALENDAR-004：日常可用桌面工作台、`calendarfp 0.1.0` 与 AutoOS 桌面嵌入** | 已提交并打 tag `v0.1.0`（`7f6c602`）：脱离 448px Demo 卡片，升级为全屏三栏桌面工作台（月/周自适应换行卡片/日/日程四视图、月格事件可视化、富事件模型与重复规则、全局搜索与分类过滤、后端持久化偏好、RFC 5545 `.ics` 导入导出、Dashboard `mini` 视图）；沉淀 `calendarfp 0.1.0`（`MiniCalendarWidget` + `FpCalendarAgendaPanel`）；配套完成 AutoOS 桌面任务栏右下角时钟日历浮层（原生 Iced + Vue 双轨）。设计见 [01-autocalendar-product-design.md](design/01-autocalendar-product-design.md)，规范见 [daily-use-workbench.md](specs/calendar/daily-use-workbench.md) 与 [calendar-component-and-featurepack.md](specs/calendar/calendar-component-and-featurepack.md)。 |
+| **v0.2.0（下一顺位 · Planned）** | **CALENDAR-005：离线农历、二十四节气、法定调休、农历重复与可选中国老黄历** | 规划中（未实现）：抽离纯离线历法底座 `calendar-lunar`（覆盖 1900–2100），为月格/小日历/桌面时钟浮层补齐农历/节气/传统节日副标与法定 `休/班` 调休角标（支持本地年度表热更）；新增 `lunar_yearly` **农历年度重复规则**（含闰月与大小月夹紧策略，直接服务亲友农历生日）；在检查器提供默认关闭、克制现代审美的**可选中国老黄历卡片**（干支/生肖/建除/宜忌/冲煞/吉神方位/时辰吉凶）。详见 [02-lunar-holidays-and-almanac.md](design/02-lunar-holidays-and-almanac.md)。 |
+| **v0.3.0（顺位 2 · Planned）** | **CALENDAR-006：时间中枢协议、多源图层、时间复盘与系统级 Calendar Cap（`calendar.fpack/1`）** | 规划中（未实现）：确立「日历本体 = 轻量时间中枢，人际关系（Personal CRM）/ 个人规划（Goals & Habits）留在独立应用经 Cap 双向接入」架构；日历本体补齐可扩展**多日历图层（Layers）**、事件类型 `kind`（`event` / `milestone` 纪念日倒数与周年 / `focus_block` 时间盒）、通用实体引用 `refs`（深链跳转 + 按人/目标检索）与周/月**时间投入复盘（Time Audit）**；发布受管 `calendar.fpack/1` 能力契约（`calendar:read/write/agenda/layer.publish/lunar` + 幂等外部图层同步），供桌面壳、AutoNotes、未来 AutoContacts 与 AutoGoals 统一装配。详见 [03-time-hub-and-calendar-cap.md](design/03-time-hub-and-calendar-cap.md)。 |
+| **v0.4.0（顺位 3 · Planned）** | **CALENDAR-007：系统后台提醒、年视图、重复单次例外与交互进阶** | 规划中（未实现）：对接 AutoOS 系统通知守护进程实现后台到期提醒弹窗；新增年视图（12 月密度热力概览）；支持重复事件单次例外（`EXDATE` / 仅修改或删除某一次实例）、周/日时间轴拖拽改期与缩放调时长、键盘快捷键体系。 |
+| **v0.5.0（顺位 4 · Planned）** | **CALENDAR-008：外部网络同步与大规模存储升级** | 规划中（未实现）：CalDAV / 远端 `.ics` 订阅双向同步与冲突解决；千级以上事件的 SQLite 仓储平滑迁移（100% 保留 v2 恢复身份单调水位与墓碑语义）；接入 tz 数据库实现跨时区时刻级 DST 校验。 |
 
 ## 核心不变式（跨版本永不破坏）
 
 1. **恢复身份 v2**：旧条件凭据（`expected_rev`）恢复后绝不复效；删除以墓碑为事实不复活；已分配 ID 永不重发；新空库与缺证据旧库严格区分，证据不足进入 `recovery_unproven` 只读保全态。
 2. **墙钟与 API 后向兼容**：事件保持墙钟语义；所有既有 v1 `#[api]` 端点签名零破坏，新能力以增量端点与向后兼容字段扩展。
-3. **故障隔离**：AutoTodo WorkItems 面板与未来跨应用 FeaturePack 严格 fail-closed，永不阻塞本地日历核心读写。
-4. **通用组件先行**：通用日历 UI 能力沉淀在 `src/front/components/`（`calendarfp`），主应用作为第一消费者持续验收。
+3. **故障隔离与职责边界**：AutoTodo WorkItems 面板、外部投影图层与跨应用 FeaturePack 严格 fail-closed，永不阻塞本地日历核心读写；不把联系人档案、OKR 树等重业务逻辑堆入日历本体。
+4. **通用组件与能力先行**：通用 UI 能力沉淀在 `src/front/components/`（`calendarfp`），历法运算沉淀在独立无 UI 模块（`calendar-lunar`），主应用与桌面壳作为第一消费者持续验收。
 
 ## 验收入口
 
 - **ACE 原生桌面包验收**：`python3 tests/ace_acceptance.py -v`（覆盖 001/002 基线 + 004 多视图/富属性/重复/搜索/偏好/`.ics`）
+- **后端日常能力 HTTP 集成验收**：`python3 tests/verify_daily_use_api.py -v`
 - **001/002 双端回放**：`tests/basic/verify_basic.py` 与 `tests/basic/verify_recovery_identity.py`（`--profile vue|vm`）；独立端口门 `tests/free_ports.py --check` 只查不杀。
 - **AutoUI 静态风格门**：`audit_autoui.py` + `auto-ui-tool gen-vue` + Vite 构建检查。
 
-[README](../README.md) · [产品设计](design/01-autocalendar-product-design.md) · [基本能力规范](specs/calendar/basic-capabilities.md) · [恢复身份规范](specs/calendar/recovery-identity.md) · [WorkItems 日程面板规范](specs/calendar/work-items-panel.md) · [日常工作台规范](specs/calendar/daily-use-workbench.md) · [通用日历组件规范](specs/calendar/calendar-component-and-featurepack.md)
+[README](../README.md) · [主产品设计](design/01-autocalendar-product-design.md) · [v0.2.0 农历与老黄历设计](design/02-lunar-holidays-and-almanac.md) · [v0.3.0 时间中枢与 Calendar Cap 设计](design/03-time-hub-and-calendar-cap.md) · [基本能力规范](specs/calendar/basic-capabilities.md) · [恢复身份规范](specs/calendar/recovery-identity.md) · [WorkItems 日程面板规范](specs/calendar/work-items-panel.md) · [日常工作台规范](specs/calendar/daily-use-workbench.md) · [通用日历组件规范](specs/calendar/calendar-component-and-featurepack.md)

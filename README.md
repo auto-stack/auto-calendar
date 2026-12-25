@@ -46,8 +46,11 @@ auto run -r vm  # VM 原生窗口（同一 Rust 后端 17821）
 
 ## 文档导航
 
-- **产品设计与 UI 样稿（含 6 张子界面与组件设计图）**：[docs/design/01-autocalendar-product-design.md](docs/design/01-autocalendar-product-design.md)
-- **路线图**：[docs/roadmap-v0.6.md](docs/roadmap-v0.6.md)
+- **路线图与里程碑排期**：[docs/roadmap-v0.6.md](docs/roadmap-v0.6.md)
+- **产品与路线设计**：
+  - [产品总设计与 UI 样稿（v0.1.0，含 6 张子界面与组件设计图）](docs/design/01-autocalendar-product-design.md)
+  - [v0.2.0 路线设计：离线农历、节气、法定调休、农历重复与可选老黄历](docs/design/02-lunar-holidays-and-almanac.md)
+  - [v0.3.0 路线设计：时间中枢协议、人际/规划边界与系统 Calendar Cap](docs/design/03-time-hub-and-calendar-cap.md)
 - **核心规范**：
   - [日常可用桌面工作台规范（CALENDAR-004）](docs/specs/calendar/daily-use-workbench.md)
   - [通用日历组件与 FeaturePack 规范（`calendarfp`）](docs/specs/calendar/calendar-component-and-featurepack.md)
@@ -63,3 +66,4 @@ auto run -r vm  # VM 原生窗口（同一 Rust 后端 17821）
 - **PLAN-056**（2026-11-03）：接入 `vendor/themes` 官方主题包（`themes 0.2.0` 固定快照，follow 宿主策略）。
 - **CALENDAR-003**（2026-11-07，归档）：当前 SDK 文件写入与删除回读确认兼容。
 - **TODO-009**（2026-12-05）：接入 `workitemsfp 0.2.0` 与服务端代理（`/api/v1/work-items/*`），fail-closed 隔离本地事件。
+- **v0.1.0 / CALENDAR-004**（2026-12-25，tag `v0.1.0`）：全屏三栏桌面工作台（月/周自适应换行/日/日程）、富事件与重复规则、搜索/偏好/`.ics`、`calendarfp 0.1.0` 通用组件包与 AutoOS 桌面时钟浮层联动。

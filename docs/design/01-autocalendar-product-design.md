@@ -224,8 +224,8 @@ AutoCalendar 定位为 **AutoOS 的时间与日程中枢**：既是用户每天�
   - 全局搜索与分类过滤 + 后端持久化偏好 + `.ics` 导入导出；
   - `calendarfp 0.1.0` 通用组件包（`MiniCalendarWidget` + `FpCalendarAgendaPanel`）并在 `auto-calendar` 内真机自用；
   - 保持 CALENDAR-001/002、PLAN-056 主题、TODO-009 WorkItems 零回归，通过 `ace_acceptance.py`、Vue `gen-vue` + 构建与后端 HTTP 集成验收。
-- **后续排期（非本轮宣称已实现）**：
-  - `calendar.fpack/1` 独立受管 daemon 与 AutoOS 桌面壳状态栏/AutoNotes 双向联合装配（依赖 AutoOS 统一装配计划）；
-  - 系统级后台定时提醒弹窗（依赖 AutoOS 桌面通知守护进程）；
-  - CalDAV / ics 订阅网络同步、农历/法定节假日数据源包与多端冲突合并；
-  - 单次例外编辑（`EXDATE` / 修改重复系列中的单次实例）与千级以上事件的 SQLite 仓储迁移。
+- **后续按顺序推进的演进路线（规划态，非当前已实现）**：
+  - **v0.2.0（CALENDAR-005 · 农历与老黄历）**：独立离线历法核 `calendar-lunar`、农历/节气/传统节日副标、法定节假日调休 `休/班` 角标、`lunar_yearly` 农历年度重复规则（含闰月策略）与默认关闭的克制现代老黄历卡片；详见 [02-lunar-holidays-and-almanac.md](02-lunar-holidays-and-almanac.md)。
+  - **v0.3.0（CALENDAR-006 · 时间中枢与 Calendar Cap）**：可扩展多日历图层、事件 `kind`（`event / milestone / focus_block`）与纪念日倒数、通用外部实体 `refs` 深链、周/月时间投入复盘（Time Audit），以及受管 `calendar.fpack/1` 能力协议（供人际关系 App、个人规划 App、AutoNotes 与桌面壳双向装配）；详见 [03-time-hub-and-calendar-cap.md](03-time-hub-and-calendar-cap.md)。
+  - **v0.4.0（CALENDAR-007 · 提醒与进阶交互）**：系统级后台定时提醒弹窗（对接 AutoOS 通知守护进程）、年视图热力概览、重复事件单次例外（`EXDATE`）与拖拽改期。
+  - **v0.5.0（CALENDAR-008 · 网络同步与规模存储）**：CalDAV / `.ics` 远端订阅双向同步、千级以上事件 SQLite 仓储迁移与 tz 数据库 DST 时刻校验。
