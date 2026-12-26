@@ -26,6 +26,7 @@ type CalEvent {
     source_app str
     source_entity_id str
     status str
+    exdates str
 }
 
 type CalPreferences {
@@ -79,6 +80,44 @@ type CalTimeAudit {
     personal_min int
     important_min int
     focus_min int
+}
+
+type CalYearSummary {
+    ok bool
+    err_code str
+    year int
+    total_events int
+    busy_days int
+    month_counts_csv str
+    day_counts_rules str
+}
+
+type CalDueReminder {
+    key str
+    event_id str
+    title str
+    start str
+    end str
+    category str
+    location str
+    reminder_min int
+    state str
+    minutes_until int
+}
+
+type CalRemindersResult {
+    ok bool
+    err_code str
+    now_dt str
+    count int
+    items []CalDueReminder
+}
+
+type CalReminderDismissResult {
+    ok bool
+    err_code str
+    key str
+    dismissed bool
 }
 
 type IcsResult {

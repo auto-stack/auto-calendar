@@ -7,7 +7,7 @@
 //     retain all form input verbatim.
 //   - API calls stay INLINE in handlers so the Vue generator marks them async.
 
-use back.api: now, events_list, event_create, event_update, event_delete, event_create_rich, event_update_rich, event_create_hub, event_update_hub, event_set_status, events_search, events_by_ref, layers_list, time_audit, prefs_get, prefs_save, prefs_save_v2, holidays_year, export_ics, import_ics, cal_wi_day, cal_wi_create, cal_wi_set_done, cal_wi_reschedule, CalEvent, CalWorkItemView
+use back.api: now, events_list, event_create, event_update, event_delete, event_create_rich, event_update_rich, event_create_hub, event_update_hub, event_set_status, event_skip_occurrence, event_detach_occurrence, event_reschedule, events_search, events_by_ref, layers_list, time_audit, year_summary, reminders_due, reminder_dismiss, prefs_get, prefs_save, prefs_save_v2, holidays_year, export_ics, import_ics, cal_wi_day, cal_wi_create, cal_wi_set_done, cal_wi_reschedule, CalEvent, CalDueReminder, CalWorkItemView
 use workitemsfp.fp_schedule_tasks_panel: FpScheduleTaskRow
 
 fn cal_parse_digits(s str, start int, count int) int {
@@ -339,6 +339,13 @@ store CalendarStore {
         var audit_personal_min int = 0
         var audit_important_min int = 0
         var audit_focus_min int = 0
+
+        // ── CALENDAR-007 (v0.4.0) Year View heatmap & due reminders
+        var year_total_events int = 0
+        var year_busy_days int = 0
+        var year_month_counts_csv str = "0,0,0,0,0,0,0,0,0,0,0,0"
+        var year_day_counts_rules str = ""
+        var due_reminders []CalDueReminder = []
     }
 
     msg {
@@ -361,6 +368,10 @@ store CalendarStore {
         FilterByRef(str),
         ClearRefFilter,
         SetEventStatus(str, int, str),
+        OpenYearMonth(int),
+        SkipOccurrence(str, int, str),
+        RescheduleTomorrow(str, int, str),
+        DismissReminder(str),
         FormKind(str),
         FormOriginYear(str),
         FormRefs(str),
@@ -488,6 +499,19 @@ store CalendarStore {
             if day.ok {
                 .day_events = day.events
             }
+            var rm = reminders_due(60).wait
+            if rm.ok {
+                .due_reminders = rm.items
+            }
+            if .view_mode == "year" && .year > 0 {
+                var ys = year_summary(.year).wait
+                if ys.ok {
+                    .year_total_events = ys.total_events
+                    .year_busy_days = ys.busy_days
+                    .year_month_counts_csv = ys.month_counts_csv
+                    .year_day_counts_rules = ys.day_counts_rules
+                }
+            }
             .wi_loading = true
             var wr = cal_wi_day(.selected_date).wait
             .wi_loading = false
@@ -536,6 +560,20 @@ store CalendarStore {
         }
 
         .PrevPeriod -> {
+            if .view_mode == "year" && .year > 1900 {
+                .year = .year - 1
+                var ys = year_summary(.year).wait
+                if ys.ok {
+                    .year_total_events = ys.total_events
+                    .year_busy_days = ys.busy_days
+                    .year_month_counts_csv = ys.month_counts_csv
+                    .year_day_counts_rules = ys.day_counts_rules
+                    .store_err = ""
+                } else {
+                    .store_err = ys.err_code
+                }
+                return
+            }
             if .view_mode == "week" && .selected_ymd > 0 {
                 let ny = cal_add_days_ymd(.selected_ymd, -7)
                 .selected_ymd = ny
@@ -574,6 +612,20 @@ store CalendarStore {
         }
 
         .NextPeriod -> {
+            if .view_mode == "year" && .year < 2100 {
+                .year = .year + 1
+                var ys = year_summary(.year).wait
+                if ys.ok {
+                    .year_total_events = ys.total_events
+                    .year_busy_days = ys.busy_days
+                    .year_month_counts_csv = ys.month_counts_csv
+                    .year_day_counts_rules = ys.day_counts_rules
+                    .store_err = ""
+                } else {
+                    .store_err = ys.err_code
+                }
+                return
+            }
             if .view_mode == "week" && .selected_ymd > 0 {
                 let ny = cal_add_days_ymd(.selected_ymd, 7)
                 .selected_ymd = ny
@@ -650,6 +702,19 @@ store CalendarStore {
             if day.ok {
                 .day_events = day.events
             }
+            var rm = reminders_due(60).wait
+            if rm.ok {
+                .due_reminders = rm.items
+            }
+            if .view_mode == "year" && .year > 0 {
+                var ys = year_summary(.year).wait
+                if ys.ok {
+                    .year_total_events = ys.total_events
+                    .year_busy_days = ys.busy_days
+                    .year_month_counts_csv = ys.month_counts_csv
+                    .year_day_counts_rules = ys.day_counts_rules
+                }
+            }
             .wi_loading = true
             var wr = cal_wi_day(.selected_date).wait
             .wi_loading = false
@@ -702,6 +767,15 @@ store CalendarStore {
         .SetView(vm) -> {
             if .view_mode != vm {
                 .view_mode = vm
+                if vm == "year" && .year > 0 {
+                    var ys = year_summary(.year).wait
+                    if ys.ok {
+                        .year_total_events = ys.total_events
+                        .year_busy_days = ys.busy_days
+                        .year_month_counts_csv = ys.month_counts_csv
+                        .year_day_counts_rules = ys.day_counts_rules
+                    }
+                }
                 var pf = prefs_save_v2(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color, .show_lunar, .show_holidays_cn, .show_almanac).wait
                 if pf.ok && pf.default_view != .view_mode {
                     .view_mode = pf.default_view
@@ -843,6 +917,125 @@ store CalendarStore {
                         .audit_important_min = au.important_min
                         .audit_focus_min = au.focus_min
                     }
+                }
+                var rm = reminders_due(60).wait
+                if rm.ok {
+                    .due_reminders = rm.items
+                }
+            }
+        }
+
+        .OpenYearMonth(m) -> {
+            if m >= 1 && m <= 12 {
+                .month = m
+                .view_mode = "month"
+                let first_ymd = .year * 10000 + .month * 100 + 1
+                let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+                .selected_ymd = first_ymd
+                .selected_date = cal_fmt_ymd(first_ymd)
+                var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
+                if lst.ok {
+                    .month_events = lst.events
+                    .store_rev = lst.rev
+                }
+                var day = events_list(.selected_date, .selected_date).wait
+                if day.ok {
+                    .day_events = day.events
+                }
+                var pf = prefs_save_v2(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color, .show_lunar, .show_holidays_cn, .show_almanac).wait
+                if pf.ok && pf.default_view != .view_mode {
+                    .view_mode = pf.default_view
+                }
+            }
+        }
+
+        .SkipOccurrence(id, expected_rev, occ_date) -> {
+            var r = event_skip_occurrence(id, expected_rev, occ_date).wait
+            .store_err = r.err_code
+            if r.err_code == "recovery_unproven" {
+                .recovery_state = "unproven"
+            }
+            if r.ok {
+                .store_rev = r.rev
+                let first_ymd = .year * 10000 + .month * 100 + 1
+                let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+                var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
+                if lst.ok {
+                    .month_events = lst.events
+                    .store_rev = lst.rev
+                }
+                var day = events_list(.selected_date, .selected_date).wait
+                if day.ok {
+                    .day_events = day.events
+                }
+                var rm = reminders_due(60).wait
+                if rm.ok {
+                    .due_reminders = rm.items
+                }
+                if .view_mode == "year" && .year > 0 {
+                    var ys = year_summary(.year).wait
+                    if ys.ok {
+                        .year_total_events = ys.total_events
+                        .year_busy_days = ys.busy_days
+                        .year_month_counts_csv = ys.month_counts_csv
+                        .year_day_counts_rules = ys.day_counts_rules
+                    }
+                }
+            }
+        }
+
+        .RescheduleTomorrow(id, expected_rev, occ_date) -> {
+            var base_d = occ_date
+            if base_d.len() < 10 {
+                base_d = .selected_date
+            }
+            if base_d.len() < 10 {
+                return
+            }
+            let yy = cal_parse_digits(base_d, 0, 4)
+            let mm = cal_parse_digits(base_d, 5, 2)
+            let dd = cal_parse_digits(base_d, 8, 2)
+            let next_d = cal_fmt_ymd(cal_add_days_ymd(yy * 10000 + mm * 100 + dd, 1))
+            var r = event_reschedule(id, expected_rev, next_d, "", "").wait
+            .store_err = r.err_code
+            if r.err_code == "recovery_unproven" {
+                .recovery_state = "unproven"
+            }
+            if r.ok {
+                .store_rev = r.rev
+                let first_ymd = .year * 10000 + .month * 100 + 1
+                let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+                var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
+                if lst.ok {
+                    .month_events = lst.events
+                    .store_rev = lst.rev
+                }
+                var day = events_list(.selected_date, .selected_date).wait
+                if day.ok {
+                    .day_events = day.events
+                }
+                var rm = reminders_due(60).wait
+                if rm.ok {
+                    .due_reminders = rm.items
+                }
+                if .view_mode == "year" && .year > 0 {
+                    var ys = year_summary(.year).wait
+                    if ys.ok {
+                        .year_total_events = ys.total_events
+                        .year_busy_days = ys.busy_days
+                        .year_month_counts_csv = ys.month_counts_csv
+                        .year_day_counts_rules = ys.day_counts_rules
+                    }
+                }
+            }
+        }
+
+        .DismissReminder(rkey) -> {
+            var dr = reminder_dismiss(rkey).wait
+            if dr.ok {
+                var rm = reminders_due(60).wait
+                if rm.ok {
+                    .due_reminders = rm.items
                 }
             }
         }
@@ -1015,6 +1208,19 @@ store CalendarStore {
                     var sr = events_search(.search_query, "").wait
                     if sr.ok {
                         .search_results = sr.events
+                    }
+                }
+                var rm = reminders_due(60).wait
+                if rm.ok {
+                    .due_reminders = rm.items
+                }
+                if .view_mode == "year" && .year > 0 {
+                    var ys = year_summary(.year).wait
+                    if ys.ok {
+                        .year_total_events = ys.total_events
+                        .year_busy_days = ys.busy_days
+                        .year_month_counts_csv = ys.month_counts_csv
+                        .year_day_counts_rules = ys.day_counts_rules
                     }
                 }
             }
@@ -1230,6 +1436,19 @@ store CalendarStore {
                     var sr = events_search(.search_query, "").wait
                     if sr.ok {
                         .search_results = sr.events
+                    }
+                }
+                var rm = reminders_due(60).wait
+                if rm.ok {
+                    .due_reminders = rm.items
+                }
+                if .view_mode == "year" && .year > 0 {
+                    var ys = year_summary(.year).wait
+                    if ys.ok {
+                        .year_total_events = ys.total_events
+                        .year_busy_days = ys.busy_days
+                        .year_month_counts_csv = ys.month_counts_csv
+                        .year_day_counts_rules = ys.day_counts_rules
                     }
                 }
             }

@@ -28,6 +28,10 @@ use api: CalHolidaysYear
 use api: CalLayerInfo
 use api: CalLayersResult
 use api: CalTimeAudit
+use api: CalYearSummary
+use api: CalDueReminder
+use api: CalRemindersResult
+use api: CalReminderDismissResult
 use api: EventResult
 use api: EventsList
 use api: NowInfo
@@ -228,6 +232,7 @@ fn empty_event() CalEvent {
         source_app: "016-calendar",
         source_entity_id: "",
         status: "planned",
+        exdates: "",
     }
     return r
 }
@@ -281,6 +286,7 @@ fn cal_event_of(doc str) CalEvent {
     if !repository.valid_event_status(st) {
         st = "planned"
     }
+    var ex str = json.as_string(json.get(it, "exdates"))
     var r CalEvent = CalEvent {
         id: json.as_string(json.get(it, "id")),
         title: json.as_string(json.get(it, "title")),
@@ -307,6 +313,7 @@ fn cal_event_of(doc str) CalEvent {
         source_app: sapp,
         source_entity_id: seid,
         status: st,
+        exdates: ex,
     }
     return r
 }
@@ -354,6 +361,13 @@ pub fn event_create_hub(title str, start str, end str, notes str, all_day bool, 
 /// Commit order (recovery-decision §4.2): ① event file → ② identity
 /// watermark (credential commit point) → ③ manifest (visibility).
 fn event_create_hub_internal(title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, source_app str, source_entity_id str, status str) EventResult {
+    return event_create_v4_internal(title, start, end, notes, all_day, category, location, recurrence, recurrence_until, reminder_min, kind, layer_id, origin_year, refs_json, source_app, source_entity_id, status, "")
+}
+
+/// Internal v0.4.0 event creation with explicit source_app, source_entity_id & exdates.
+/// Commit order (recovery-decision §4.2): ① event file → ② identity
+/// watermark (credential commit point) → ③ manifest (visibility).
+fn event_create_v4_internal(title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, source_app str, source_entity_id str, status str, exdates str) EventResult {
     var state str = recover_state()
     if state == "unproven" {
         return event_err("recovery_unproven", 0)
@@ -441,7 +455,7 @@ fn event_create_hub_internal(title str, start str, end str, notes str, all_day b
     var id str = "ev-" + json.encode(seq)
     var rev_new int = rev_old + 1
     var clock = now()
-    var doc str = repository.event_doc_hub_json(id, title, start, end, notes, clock.offset_min, clock.epoch_ms, all_day, cat, location, recurrence, recurrence_until, rem, kd, lid, oy, refs_json, sapp, source_entity_id, st)
+    var doc str = repository.event_doc_v4_json(id, title, start, end, notes, clock.offset_min, clock.epoch_ms, all_day, cat, location, recurrence, recurrence_until, rem, kd, lid, oy, refs_json, sapp, source_entity_id, st, exdates)
     var wrote bool = repository.event_write(id, rev_new, doc)
     if !wrote {
         return event_err("storage_unwritable", rev_old)
@@ -559,7 +573,7 @@ pub fn event_update_rich(id str, expected_rev int, title str, start str, end str
     }
     var old = cal_event_of(doc_old)
     var rev_new int = rev_old + 1
-    var doc str = repository.event_doc_hub_json(id, title, start, end, notes, old.created_offset_min, old.created_epoch_ms, all_day, cat, location, recurrence, recurrence_until, reminder_min, old.kind, old.layer_id, old.origin_year, old.refs_json, old.source_app, old.source_entity_id, old.status)
+    var doc str = repository.event_doc_v4_json(id, title, start, end, notes, old.created_offset_min, old.created_epoch_ms, all_day, cat, location, recurrence, recurrence_until, reminder_min, old.kind, old.layer_id, old.origin_year, old.refs_json, old.source_app, old.source_entity_id, old.status, old.exdates)
     var wrote bool = repository.event_write(id, rev_new, doc)
     if !wrote {
         return event_err("storage_unwritable", rev_old)
@@ -678,7 +692,7 @@ pub fn event_update_hub(id str, expected_rev int, title str, start str, end str,
     }
     var old = cal_event_of(doc_old)
     var rev_new int = rev_old + 1
-    var doc str = repository.event_doc_hub_json(id, title, start, end, notes, old.created_offset_min, old.created_epoch_ms, all_day, cat, location, recurrence, recurrence_until, reminder_min, kd, lid, oy, refs_json, old.source_app, old.source_entity_id, st)
+    var doc str = repository.event_doc_v4_json(id, title, start, end, notes, old.created_offset_min, old.created_epoch_ms, all_day, cat, location, recurrence, recurrence_until, reminder_min, kd, lid, oy, refs_json, old.source_app, old.source_entity_id, st, old.exdates)
     var wrote bool = repository.event_write(id, rev_new, doc)
     if !wrote {
         return event_err("storage_unwritable", rev_old)
@@ -814,6 +828,7 @@ fn make_occurrence(ev CalEvent, occ_start_ymd int, occ_end_ymd int, st_time str,
         source_app: ev.source_app,
         source_entity_id: ev.source_entity_id,
         status: ev.status,
+        exdates: ev.exdates,
     }
     return r
 }
@@ -865,14 +880,14 @@ fn expand_event_range(ev CalEvent, from_date str, to_date str) List<CalEvent> {
             }
             if lstep == 0 {
                 var end0 int = repository.add_days_ymd(ev.start_ymd, span_days)
-                if ev.start_ymd <= limit_ymd && ev.start_ymd <= to_ymd && end0 >= from_ymd {
+                if ev.start_ymd <= limit_ymd && ev.start_ymd <= to_ymd && end0 >= from_ymd && !repository.exdates_contains(ev.exdates, ev.start_ymd) {
                     out.push(make_occurrence(ev, ev.start_ymd, end0, st_time, en_time, false))
                 }
                 if ev.recurrence == "lunar_yearly_both" && !base_leap && repository.lunar_leap_month(base_ly) == base_lm {
                     var lp0 int = repository.lunar_to_ymd(base_ly, base_lm, base_ld, true)
                     if lp0 > 0 && lp0 <= limit_ymd {
                         var lpend0 int = repository.add_days_ymd(lp0, span_days)
-                        if lp0 <= to_ymd && lpend0 >= from_ymd {
+                        if lp0 <= to_ymd && lpend0 >= from_ymd && !repository.exdates_contains(ev.exdates, lp0) {
                             out.push(make_occurrence(ev, lp0, lpend0, st_time, en_time, true))
                         }
                     }
@@ -887,14 +902,14 @@ fn expand_event_range(ev CalEvent, from_date str, to_date str) List<CalEvent> {
                     break
                 }
                 var occ_end int = repository.add_days_ymd(occ_ymd, span_days)
-                if occ_ymd <= to_ymd && occ_end >= from_ymd {
+                if occ_ymd <= to_ymd && occ_end >= from_ymd && !repository.exdates_contains(ev.exdates, occ_ymd) {
                     out.push(make_occurrence(ev, occ_ymd, occ_end, st_time, en_time, true))
                 }
                 if ev.recurrence == "lunar_yearly_both" && !base_leap && repository.lunar_leap_month(target_ly) == base_lm {
                     var lp_ymd int = repository.lunar_to_ymd(target_ly, base_lm, base_ld, true)
                     if lp_ymd > 0 && lp_ymd <= limit_ymd {
                         var lp_end int = repository.add_days_ymd(lp_ymd, span_days)
-                        if lp_ymd <= to_ymd && lp_end >= from_ymd {
+                        if lp_ymd <= to_ymd && lp_end >= from_ymd && !repository.exdates_contains(ev.exdates, lp_ymd) {
                             out.push(make_occurrence(ev, lp_ymd, lp_end, st_time, en_time, true))
                         }
                     }
@@ -936,7 +951,7 @@ fn expand_event_range(ev CalEvent, from_date str, to_date str) List<CalEvent> {
         if cur_ymd > limit_ymd {
             break
         }
-        if emit_ok {
+        if emit_ok && !repository.exdates_contains(ev.exdates, cur_ymd) {
             var end_ymd int = repository.add_days_ymd(cur_ymd, span_days)
             if cur_ymd <= to_ymd && end_ymd >= from_ymd {
                 out.push(make_occurrence(ev, cur_ymd, end_ymd, st_time, en_time, step > 0))
@@ -1214,6 +1229,12 @@ pub fn export_ics() IcsResult {
                 out = out + "RRULE:" + rr + "\r\n"
             }
         }
+        if ev.exdates != "" {
+            var ex_ics str = repository.exdates_to_ics(ev.exdates)
+            if ex_ics != "" {
+                out = out + "EXDATE;VALUE=DATE:" + ex_ics + "\r\n"
+            }
+        }
         if ev.reminder_min >= 0 {
             out = out + "BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT" + json.encode(ev.reminder_min) + "M\r\nDESCRIPTION:Reminder\r\nEND:VALARM\r\n"
         }
@@ -1276,6 +1297,7 @@ pub fn import_ics(ics_text str) IcsImportResult {
     var loc str = ""
     var cat str = "work"
     var rec str = ""
+    var exd str = ""
     var all_day bool = false
     var imported int = 0
     var skipped int = 0
@@ -1293,6 +1315,7 @@ pub fn import_ics(ics_text str) IcsImportResult {
             loc = ""
             cat = "work"
             rec = ""
+            exd = ""
             all_day = false
         } else if ln == "BEGIN:VALARM" {
             in_alarm = true
@@ -1309,7 +1332,7 @@ pub fn import_ics(ics_text str) IcsImportResult {
                     end = repository.ymd_to_str(next_ymd) + " " + repository.event_time_part(start)
                 }
             }
-            var cr = event_create_rich(title, start, end, notes, all_day, cat, loc, rec, "", -1)
+            var cr = event_create_v4_internal(title, start, end, notes, all_day, cat, loc, rec, "", -1, "event", "local", 0, "[]", "016-calendar", "", "planned", exd)
             if cr.ok {
                 imported = imported + 1
                 last_rev = cr.rev
@@ -1330,6 +1353,16 @@ pub fn import_ics(ics_text str) IcsImportResult {
                 }
             } else if ln.starts_with("RRULE") {
                 rec = parse_ics_rrule(ics_line_value(ln))
+            } else if ln.starts_with("EXDATE") {
+                var parsed_ex str = repository.parse_ics_exdates(ics_line_value(ln))
+                if parsed_ex != "" {
+                    var ep = parsed_ex.split(",")
+                    var ek int = 0
+                    while ek < ep.len() {
+                        exd = repository.exdates_add(exd, ep[ek])
+                        ek = ek + 1
+                    }
+                }
             } else if ln.starts_with("X-AUTO-RECURRENCE") {
                 var xr str = ics_line_value(ln)
                 if xr == "LUNAR-YEARLY" {
@@ -2105,4 +2138,371 @@ pub fn fp_lunar(cred str, interface_version str, scope str, date str) CalLunarIn
         return denied
     }
     return lunar_day_info(date)
+}
+
+// ═══════════════════════════════════════════════════════════
+// CALENDAR-007 (v0.4.0): EXDATE skip/detach, quick reschedule,
+// Year View heatmap summary, and due reminders engine
+// ═══════════════════════════════════════════════════════════
+
+/// POST /api/v1/events/skip-occurrence — exclude one date from a recurring series via EXDATE.
+pub fn event_skip_occurrence(id str, expected_rev int, occurrence_date str) EventResult {
+    var state str = recover_state()
+    if state == "unproven" {
+        return event_err("recovery_unproven", 0)
+    }
+    var man str = repository.manifest_load()
+    if state == "" || man == "" {
+        return event_err("storage_unwritable", 0)
+    }
+    var rev_old int = repository.manifest_rev(man)
+    if expected_rev != rev_old {
+        return event_err("conflict", rev_old)
+    }
+    if !repository.is_valid_date(occurrence_date) {
+        return event_err("invalid_date", rev_old)
+    }
+    var entries str = repository.manifest_entries(man)
+    var k int = find_entry(entries, id)
+    if k < 0 {
+        return event_err("not_found", rev_old)
+    }
+    var ef_old str = repository.entry_file(entries, k)
+    var doc_old str = repository.event_read(ef_old)
+    if doc_old == "" {
+        return event_err("not_found", rev_old)
+    }
+    var old = cal_event_of(doc_old)
+    if old.recurrence == "" {
+        return event_err("not_recurring", rev_old)
+    }
+    var new_ex str = repository.exdates_add(old.exdates, occurrence_date)
+    var rev_new int = rev_old + 1
+    var doc str = repository.event_doc_v4_json(id, old.title, old.start, old.end, old.notes, old.created_offset_min, old.created_epoch_ms, old.all_day, old.category, old.location, old.recurrence, old.recurrence_until, old.reminder_min, old.kind, old.layer_id, old.origin_year, old.refs_json, old.source_app, old.source_entity_id, old.status, new_ex)
+    var wrote bool = repository.event_write(id, rev_new, doc)
+    if !wrote {
+        return event_err("storage_unwritable", rev_old)
+    }
+    var ident str = repository.identity_load()
+    var gen str = repository.identity_generation(ident)
+    var tombs str = repository.identity_tombstones(ident)
+    var seq_hi_u int = repository.identity_seq_high(ident)
+    var cred bool = repository.identity_store(gen, rev_new, seq_hi_u, tombs)
+    if !cred {
+        return event_err("storage_unwritable", rev_old)
+    }
+    var efn str = repository.event_file_name(id, rev_new)
+    var ej str = repository.entry_json(id, efn, rev_new)
+    var entries_new str = repository.array_with(entries, k, ej)
+    var next_seq_u int = repository.manifest_next_seq(man)
+    var stored bool = repository.manifest_store(rev_new, next_seq_u, entries_new)
+    if !stored {
+        return event_err("storage_unwritable", rev_old)
+    }
+    return ok_result(rev_new, doc)
+}
+
+/// POST /api/v1/events/detach-occurrence — exclude occurrence_date from series & create standalone edited event.
+pub fn event_detach_occurrence(id str, expected_rev int, occurrence_date str, title str, start str, end str, notes str) EventResult {
+    var state str = recover_state()
+    if state == "unproven" {
+        return event_err("recovery_unproven", 0)
+    }
+    var man str = repository.manifest_load()
+    if state == "" || man == "" {
+        return event_err("storage_unwritable", 0)
+    }
+    var rev_old int = repository.manifest_rev(man)
+    if expected_rev != rev_old {
+        return event_err("conflict", rev_old)
+    }
+    if !repository.is_valid_date(occurrence_date) {
+        return event_err("invalid_date", rev_old)
+    }
+    if !title_ok(title) {
+        return event_err("invalid_title", rev_old)
+    }
+    if !notes_ok(notes) {
+        return event_err("invalid_notes", rev_old)
+    }
+    if !repository.is_valid_datetime(start) {
+        return event_err("invalid_start", rev_old)
+    }
+    if !repository.is_valid_datetime(end) {
+        return event_err("invalid_end", rev_old)
+    }
+    if !repository.valid_range(start, end) {
+        return event_err("inverted_range", rev_old)
+    }
+    var entries str = repository.manifest_entries(man)
+    var k int = find_entry(entries, id)
+    if k < 0 {
+        return event_err("not_found", rev_old)
+    }
+    var ef_old str = repository.entry_file(entries, k)
+    var doc_old str = repository.event_read(ef_old)
+    if doc_old == "" {
+        return event_err("not_found", rev_old)
+    }
+    var old = cal_event_of(doc_old)
+    if old.recurrence == "" {
+        return event_err("not_recurring", rev_old)
+    }
+    var skipped = event_skip_occurrence(id, expected_rev, occurrence_date)
+    if !skipped.ok {
+        return skipped
+    }
+    return event_create_v4_internal(title, start, end, notes, old.all_day, old.category, old.location, "", "", old.reminder_min, old.kind, old.layer_id, old.origin_year, old.refs_json, old.source_app, "", old.status, "")
+}
+
+/// POST /api/v1/events/reschedule — move event to new_date (optional HH:mm overrides), preserving span & metadata.
+pub fn event_reschedule(id str, expected_rev int, new_date str, new_start_hhmm str, new_end_hhmm str) EventResult {
+    var state str = recover_state()
+    if state == "unproven" {
+        return event_err("recovery_unproven", 0)
+    }
+    var man str = repository.manifest_load()
+    if state == "" || man == "" {
+        return event_err("storage_unwritable", 0)
+    }
+    var rev_old int = repository.manifest_rev(man)
+    if expected_rev != rev_old {
+        return event_err("conflict", rev_old)
+    }
+    if !repository.is_valid_date(new_date) {
+        return event_err("invalid_date", rev_old)
+    }
+    var entries str = repository.manifest_entries(man)
+    var k int = find_entry(entries, id)
+    if k < 0 {
+        return event_err("not_found", rev_old)
+    }
+    var ef_old str = repository.entry_file(entries, k)
+    var doc_old str = repository.event_read(ef_old)
+    if doc_old == "" {
+        return event_err("not_found", rev_old)
+    }
+    var old = cal_event_of(doc_old)
+    var st_t str = new_start_hhmm.trim()
+    if st_t == "" {
+        st_t = repository.event_time_part(old.start)
+    } else if st_t.len() != 5 || !repository.valid_hhmm_at(st_t, 0) {
+        return event_err("invalid_start", rev_old)
+    }
+    var en_t str = new_end_hhmm.trim()
+    if en_t == "" {
+        en_t = repository.event_time_part(old.end)
+    } else if en_t.len() != 5 || !repository.valid_hhmm_at(en_t, 0) {
+        return event_err("invalid_end", rev_old)
+    }
+    var span_days int = repository.days_diff_ymd(old.start_ymd, old.end_ymd)
+    var new_ymd int = repository.date_ymd_at(new_date, 0)
+    var end_ymd int = repository.add_days_ymd(new_ymd, span_days)
+    var new_start str = new_date + " " + st_t
+    var new_end str = repository.ymd_to_str(end_ymd) + " " + en_t
+    if !repository.valid_range(new_start, new_end) {
+        return event_err("inverted_range", rev_old)
+    }
+    return event_update_hub(id, expected_rev, old.title, new_start, new_end, old.notes, old.all_day, old.category, old.location, old.recurrence, old.recurrence_until, old.reminder_min, old.kind, old.layer_id, old.origin_year, old.refs_json, old.status)
+}
+
+/// GET /api/v1/year-summary?year=YYYY — 12-month counts + compact YYYYMMDD:N heatmap string.
+pub fn year_summary(year int) CalYearSummary {
+    if year < 1900 || year > 2100 {
+        var bad CalYearSummary = CalYearSummary { ok: false, err_code: "invalid_year", year: year, total_events: 0, busy_days: 0, month_counts_csv: "0,0,0,0,0,0,0,0,0,0,0,0", day_counts_rules: "" }
+        return bad
+    }
+    var from_d str = repository.fmt_date(year, 1, 1)
+    var to_d str = repository.fmt_date(year, 12, 31)
+    var lst = events_list(from_d, to_d)
+    if !lst.ok {
+        var err1 CalYearSummary = CalYearSummary { ok: false, err_code: lst.err_code, year: year, total_events: 0, busy_days: 0, month_counts_csv: "0,0,0,0,0,0,0,0,0,0,0,0", day_counts_rules: "" }
+        return err1
+    }
+    var total_days int = 365
+    if repository.is_leap(year) {
+        total_days = 366
+    }
+    var jan1_ser int = repository.ymd_to_serial(year, 1, 1)
+    var dec31_ser int = jan1_ser + total_days - 1
+    var m_cnt List<int> = List<int>.new([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    var d_cnt List<int> = List<int>.new([])
+    var di int = 0
+    while di < total_days {
+        d_cnt.push(0)
+        di = di + 1
+    }
+    var total_ev int = 0
+    var i int = 0
+    while i < lst.events.len() {
+        var ev = lst.events[i]
+        if ev.status != "canceled" {
+            total_ev = total_ev + 1
+            var s_ser int = repository.ymd_to_serial(ev.start_ymd / 10000, ev.start_ymd / 100 % 100, ev.start_ymd % 100)
+            var e_ser int = repository.ymd_to_serial(ev.end_ymd / 10000, ev.end_ymd / 100 % 100, ev.end_ymd % 100)
+            if s_ser < jan1_ser {
+                s_ser = jan1_ser
+            }
+            if e_ser > dec31_ser {
+                e_ser = dec31_ser
+            }
+            var seen_m int = 0
+            var cur_ser int = s_ser
+            while cur_ser <= e_ser {
+                var idx int = cur_ser - jan1_ser
+                if idx >= 0 && idx < total_days {
+                    d_cnt[idx] = d_cnt[idx] + 1
+                }
+                var c_ymd int = repository.serial_to_ymd(cur_ser)
+                var cm int = c_ymd / 100 % 100
+                if cm >= 1 && cm <= 12 && cm != seen_m {
+                    m_cnt[cm - 1] = m_cnt[cm - 1] + 1
+                    seen_m = cm
+                }
+                cur_ser = cur_ser + 1
+            }
+        }
+        i = i + 1
+    }
+    var m_csv str = ""
+    var mi int = 0
+    while mi < 12 {
+        if mi > 0 {
+            m_csv = m_csv + ","
+        }
+        m_csv = m_csv + json.encode(m_cnt[mi])
+        mi = mi + 1
+    }
+    var busy int = 0
+    var rules str = ""
+    var dj int = 0
+    while dj < total_days {
+        var c int = d_cnt[dj]
+        if c > 0 {
+            busy = busy + 1
+            var d_ymd int = repository.serial_to_ymd(jan1_ser + dj)
+            if rules != "" {
+                rules = rules + ";"
+            }
+            rules = rules + json.encode(d_ymd) + ":" + json.encode(c)
+        }
+        dj = dj + 1
+    }
+    var res CalYearSummary = CalYearSummary {
+        ok: true,
+        err_code: "",
+        year: year,
+        total_events: total_ev,
+        busy_days: busy,
+        month_counts_csv: m_csv,
+        day_counts_rules: rules,
+    }
+    return res
+}
+
+/// GET /api/v1/reminders/due?window_min=60 — due & upcoming reminders from backend wall clock.
+pub fn reminders_due(window_min int) CalRemindersResult {
+    var empty List<CalDueReminder> = List<CalDueReminder>.new([])
+    var win int = window_min
+    if win < 0 {
+        win = 0
+    }
+    if win > 1440 {
+        win = 1440
+    }
+    var clock = now()
+    if !clock.ok {
+        var err1 CalRemindersResult = CalRemindersResult { ok: false, err_code: "clock_unavailable", now_dt: "", count: 0, items: empty }
+        return err1
+    }
+    var now_dt str = clock.date + " " + clock.time
+    var now_min int = repository.datetime_to_epoch_min(now_dt)
+    var today_ymd int = repository.date_ymd_at(clock.date, 0)
+    var from_d str = repository.ymd_to_str(repository.add_days_ymd(today_ymd, -1))
+    var to_d str = repository.ymd_to_str(repository.add_days_ymd(today_ymd, 2))
+    var lst = events_list(from_d, to_d)
+    if !lst.ok {
+        var err2 CalRemindersResult = CalRemindersResult { ok: false, err_code: lst.err_code, now_dt: now_dt, count: 0, items: empty }
+        return err2
+    }
+    var dismissed str = repository.reminders_dismissed_load()
+    var out List<CalDueReminder> = List<CalDueReminder>.new([])
+    var i int = 0
+    while i < lst.events.len() {
+        var ev = lst.events[i]
+        if ev.reminder_min >= 0 && ev.status != "done" && ev.status != "canceled" {
+            var st_min int = repository.datetime_to_epoch_min(ev.start)
+            var en_min int = repository.datetime_to_epoch_min(ev.end)
+            if st_min >= 0 && en_min >= 0 && now_min <= en_min {
+                var trig_min int = st_min - ev.reminder_min
+                var rstate str = ""
+                if now_min >= trig_min {
+                    rstate = "due"
+                } else if trig_min - now_min <= win {
+                    rstate = "upcoming"
+                }
+                if rstate != "" {
+                    var key str = ev.id + "@" + ev.start
+                    if !repository.reminders_dismissed_has(dismissed, key) {
+                        var rem_item CalDueReminder = CalDueReminder {
+                            key: key,
+                            event_id: ev.id,
+                            title: ev.title,
+                            start: ev.start,
+                            end: ev.end,
+                            category: ev.category,
+                            location: ev.location,
+                            reminder_min: ev.reminder_min,
+                            state: rstate,
+                            minutes_until: st_min - now_min,
+                        }
+                        out.push(rem_item)
+                    }
+                }
+            }
+        }
+        i = i + 1
+    }
+    var r CalRemindersResult = CalRemindersResult {
+        ok: true,
+        err_code: "",
+        now_dt: now_dt,
+        count: out.len(),
+        items: out,
+    }
+    return r
+}
+
+/// POST /api/v1/reminders/dismiss — persist reminder dismissal without mutating event store rev.
+pub fn reminder_dismiss(reminder_key str) CalReminderDismissResult {
+    var k str = reminder_key.trim()
+    if k == "" {
+        var bad CalReminderDismissResult = CalReminderDismissResult { ok: false, err_code: "invalid_request", key: "", dismissed: false }
+        return bad
+    }
+    var ok bool = repository.reminders_dismissed_add(k)
+    if !ok {
+        var err1 CalReminderDismissResult = CalReminderDismissResult { ok: false, err_code: "storage_unwritable", key: k, dismissed: false }
+        return err1
+    }
+    var res CalReminderDismissResult = CalReminderDismissResult { ok: true, err_code: "", key: k, dismissed: true }
+    return res
+}
+
+/// POST /api/fp/v1/due-reminders — calendar.fpack/1 authorized due reminders feed.
+pub fn fp_due_reminders(cred str, interface_version str, scope str, window_min int) CalRemindersResult {
+    var empty List<CalDueReminder> = List<CalDueReminder>.new([])
+    var auth_js str = repository.fp_authorize(cred, interface_version, "due_reminders", scope, true)
+    var av = json.parse(auth_js)
+    if json.encode(json.get(av, "ok")) != "true" {
+        var denied CalRemindersResult = CalRemindersResult {
+            ok: false,
+            err_code: json.as_string(json.get(av, "err_code")),
+            now_dt: "",
+            count: 0,
+            items: empty,
+        }
+        return denied
+    }
+    return reminders_due(window_min)
 }

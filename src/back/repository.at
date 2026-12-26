@@ -353,6 +353,11 @@ pub fn event_doc_rich_json(id str, title str, start str, end str, notes str, off
 
 /// Time-Hub event document (CALENDAR-006 v0.3.0, backward-compatible on schema_version 1).
 pub fn event_doc_hub_json(id str, title str, start str, end str, notes str, off_min int, epoch_ms str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, source_app str, source_entity_id str, status str) str {
+    return event_doc_v4_json(id, title, start, end, notes, off_min, epoch_ms, all_day, category, location, recurrence, recurrence_until, reminder_min, kind, layer_id, origin_year, refs_json, source_app, source_entity_id, status, "")
+}
+
+/// v0.4.0 event document adding recurring single-occurrence EXDATE list (schema_version 1 compatible).
+pub fn event_doc_v4_json(id str, title str, start str, end str, notes str, off_min int, epoch_ms str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, source_app str, source_entity_id str, status str, exdates str) str {
     var ad_s str = "false"
     if all_day {
         ad_s = "true"
@@ -361,6 +366,7 @@ pub fn event_doc_hub_json(id str, title str, start str, end str, notes str, off_
     if rj == "" {
         rj = "[]"
     }
+    var ex str = exdates.trim()
     var s str = "{\"schema_version\":1,\"id\":"
     s = s + enc(id)
     s = s + ",\"title\":"
@@ -401,6 +407,8 @@ pub fn event_doc_hub_json(id str, title str, start str, end str, notes str, off_
     s = s + enc(source_entity_id)
     s = s + ",\"status\":"
     s = s + enc(status)
+    s = s + ",\"exdates\":"
+    s = s + enc(ex)
     s = s + "}"
     return s
 }
@@ -427,7 +435,152 @@ pub fn valid_week_start(w str) bool {
 }
 
 pub fn valid_view_mode(v str) bool {
-    return v == "month" || v == "week" || v == "day" || v == "agenda"
+    return v == "year" || v == "month" || v == "week" || v == "day" || v == "agenda"
+}
+
+// ═══════════════════════════════════════════════════════════
+// CALENDAR-007 (v0.4.0): EXDATE list, wall-clock minutes &
+// dismissed reminders storage
+// ═══════════════════════════════════════════════════════════
+
+pub fn exdates_contains(exdates str, ymd int) bool {
+    var trimmed str = exdates.trim()
+    if trimmed == "" {
+        return false
+    }
+    var target str = ymd_to_str(ymd)
+    var parts = trimmed.split(",")
+    var i int = 0
+    while i < parts.len() {
+        if parts[i].trim() == target {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+pub fn exdates_add(exdates str, date_str str) str {
+    var d str = date_str.trim()
+    if !is_valid_date(d) {
+        return exdates.trim()
+    }
+    var cur str = exdates.trim()
+    if cur == "" {
+        return d
+    }
+    var parts = cur.split(",")
+    var i int = 0
+    while i < parts.len() {
+        if parts[i].trim() == d {
+            return cur
+        }
+        i = i + 1
+    }
+    return cur + "," + d
+}
+
+pub fn exdates_to_ics(exdates str) str {
+    var cur str = exdates.trim()
+    if cur == "" {
+        return ""
+    }
+    var parts = cur.split(",")
+    var out str = ""
+    var i int = 0
+    while i < parts.len() {
+        var tok str = parts[i].trim()
+        if is_valid_date(tok) {
+            var y int = int_at(tok, 0, 4)
+            var m int = int_at(tok, 5, 2)
+            var d int = int_at(tok, 8, 2)
+            var item str = pad4(y) + pad2(m) + pad2(d)
+            if out == "" {
+                out = item
+            } else {
+                out = out + "," + item
+            }
+        }
+        i = i + 1
+    }
+    return out
+}
+
+pub fn parse_ics_exdates(val str) str {
+    var cur str = val.trim()
+    if cur == "" {
+        return ""
+    }
+    var parts = cur.split(",")
+    var out str = ""
+    var i int = 0
+    while i < parts.len() {
+        var tok str = parts[i].trim()
+        if tok.len() >= 8 && digits_at(tok, 0, 8) {
+            var y int = int_at(tok, 0, 4)
+            var m int = int_at(tok, 4, 2)
+            var d int = int_at(tok, 6, 2)
+            if m >= 1 && m <= 12 && d >= 1 && d <= days_in_month(y, m) {
+                out = exdates_add(out, fmt_date(y, m, d))
+            }
+        }
+        i = i + 1
+    }
+    return out
+}
+
+/// Wall-clock minutes since 1970-01-01 00:00 (for due reminder window math).
+pub fn datetime_to_epoch_min(dt str) int {
+    if !is_valid_datetime(dt) {
+        return -1
+    }
+    var y int = int_at(dt, 0, 4)
+    var m int = int_at(dt, 5, 2)
+    var d int = int_at(dt, 8, 2)
+    var hh int = int_at(dt, 11, 2)
+    var mm int = int_at(dt, 14, 2)
+    return ymd_to_serial(y, m, d) * 1440 + hh * 60 + mm
+}
+
+pub fn reminders_dismissed_path() str {
+    return store_dir() + "/reminders-dismissed.json"
+}
+
+pub fn reminders_dismissed_load() str {
+    var p str = reminders_dismissed_path()
+    if !fs_exists(p) || fs.is_dir(p) {
+        return "[]"
+    }
+    var raw str = fs.read_text(p)
+    if !json_ok(raw) {
+        return "[]"
+    }
+    var arr = json.parse(raw)
+    var enc_s str = json.encode(arr)
+    if !enc_s.starts_with("[") {
+        return "[]"
+    }
+    return enc_s
+}
+
+pub fn reminders_dismissed_has(arr_json str, key str) bool {
+    return fp_str_in_array(arr_json, key)
+}
+
+pub fn reminders_dismissed_add(key str) bool {
+    var k str = key.trim()
+    if k == "" {
+        return false
+    }
+    if !fs_mkdir(store_dir()) {
+        return false
+    }
+    var raw str = reminders_dismissed_load()
+    if fp_str_in_array(raw, k) {
+        return true
+    }
+    var next_arr str = array_append(raw, enc(k))
+    return write_confirmed(reminders_dismissed_path(), next_arr)
 }
 
 pub fn valid_event_kind(k str) bool {
@@ -1321,8 +1474,13 @@ fn recover_unknown() str {
     var traces bool = false
     if fs.exists(store_dir()) {
         var names List<str> = fs.dir_names(store_dir())
-        if names.len() > 0 {
-            traces = true
+        var ni int = 0
+        while ni < names.len() {
+            var nm str = names[ni]
+            if nm != "preferences.json" && nm != "reminders-dismissed.json" {
+                traces = true
+            }
+            ni = ni + 1
         }
     }
     if !traces {

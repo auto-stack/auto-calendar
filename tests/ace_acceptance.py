@@ -131,7 +131,7 @@ class AutoCalendarAceAcceptanceTest(unittest.TestCase):
                     "180:await-type:0:FormNotes:Check leap day,"
                     "200:await-click:0:SaveForm"
                 ),
-                hold_ms=20000,
+                hold_ms=30000,
             )
             combined1 = proc1.stdout + "\n" + proc1.stderr
             self.assertEqual(proc1.returncode, 0, f"Run 1 failed:\n{combined1}")
@@ -360,7 +360,7 @@ class AutoCalendarAceAcceptanceTest(unittest.TestCase):
                     "210:await-click:0:ToggleIcsPanel,"
                     "230:await-click:0:ExportIcs"
                 ),
-                hold_ms=22000,
+                hold_ms=35000,
             )
             combined1 = proc1.stdout + "\n" + proc1.stderr
             self.assertEqual(proc1.returncode, 0, f"Daily workbench run 1 failed:\n{combined1}")

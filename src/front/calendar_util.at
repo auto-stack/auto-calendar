@@ -6,7 +6,7 @@
 //   - Zero Tailwind class strings in data objects (autoui-style Rule 2: view recipes derive styles).
 //   - Plain Obj literals for cell/row records so VM field-access resolvers resolve cleanly.
 
-use back.api: CalEvent
+use back.api: CalEvent, CalDueReminder
 use lunar_util: lunar_short_label, lunar_is_highlight, lunar_full_text, cn_holiday_kind, cn_holiday_badge, almanac_of
 
 /// Leap year test (Gregorian).
@@ -811,6 +811,9 @@ pub fn period_title(vm str, yy int, mm int, sel_str str, sel_ymd int, ws str) st
     if yy <= 0 || mm < 1 || mm > 12 {
         return ""
     }
+    if vm == "year" {
+        return f"${yy}年 · 全年概览"
+    }
     if vm == "week" {
         if sel_ymd <= 0 {
             return f"${yy}年${mm}月 · ${month_name(mm)} ${yy}"
@@ -880,4 +883,179 @@ pub fn selected_almanac(active bool, sel_ymd int) {
     let sm = idiv_floor(sel_ymd % 10000, 100)
     let sd = sel_ymd % 100
     return almanac_of(sy, sm, sd)
+}
+
+fn parse_pos_int(s str) int {
+    let digits = "0123456789"
+    let t = s.trim()
+    var acc = 0
+    var i = 0
+    while i < t.len() {
+        let ch = t.char_at(i)
+        var k = 0
+        while k < 10 {
+            if ch == digits.char_at(k) {
+                acc = acc * 10 + k
+            }
+            k = k + 1
+        }
+        i = i + 1
+    }
+    return acc
+}
+
+/// CALENDAR-007 (v0.4.0): Build 12-month heatmap cards for Year View.
+/// Gated by `vm == "year"` so switching between Month/Week/Day stays instant.
+pub fn build_year_months(vm str, yy int, today_str str, sel_str str, ws str, month_counts_csv str, day_counts_rules str) {
+    var months = []
+    if vm != "year" || yy <= 0 {
+        return months
+    }
+    let m_parts = month_counts_csv.split(",")
+    var total_days = 365
+    if is_leap(yy) {
+        total_days = 366
+    }
+    let jan1_ser = ymd_to_serial(yy, 1, 1)
+    var day_cnts = []
+    var di = 0
+    while di < total_days {
+        day_cnts.push(0)
+        di = di + 1
+    }
+    if day_counts_rules != "" {
+        let r_parts = day_counts_rules.split(";")
+        var ri = 0
+        while ri < r_parts.len() {
+            let entry = r_parts[ri].trim()
+            if entry != "" {
+                let kv = entry.split(":")
+                if kv.len() >= 2 {
+                    let ymd_v = parse_pos_int(kv[0])
+                    let cnt_v = parse_pos_int(kv[1])
+                    let ry = idiv_floor(ymd_v, 10000)
+                    let rm = idiv_floor(ymd_v % 10000, 100)
+                    let rd = ymd_v % 100
+                    if ry == yy && rm >= 1 && rm <= 12 && rd >= 1 && rd <= 31 {
+                        let off = ymd_to_serial(ry, rm, rd) - jan1_ser
+                        if off >= 0 && off < total_days {
+                            day_cnts[off] = cnt_v
+                        }
+                    }
+                }
+            }
+            ri = ri + 1
+        }
+    }
+    var m = 1
+    while m <= 12 {
+        var m_cnt = 0
+        if m - 1 < m_parts.len() {
+            m_cnt = parse_pos_int(m_parts[m - 1])
+        }
+        let first_wd = weekday_of(yy, m, 1)
+        var offset = first_wd
+        if ws == "mon" {
+            offset = (first_wd + 6) % 7
+        }
+        let dim = days_in_month(yy, m)
+        var cells = []
+        var b = 0
+        while b < offset {
+            cells.push({
+                label: "",
+                date: "",
+                ymd: 0,
+                level: -1,
+                is_today: false,
+                is_selected: false,
+            })
+            b = b + 1
+        }
+        var d = 1
+        while d <= dim {
+            let ds = format_date(yy, m, d)
+            let ymd = ymd_of(yy, m, d)
+            let off = ymd_to_serial(yy, m, d) - jan1_ser
+            var c = 0
+            if off >= 0 && off < total_days {
+                c = day_cnts[off]
+            }
+            var lvl = 0
+            if c >= 3 {
+                lvl = 3
+            } else if c == 2 {
+                lvl = 2
+            } else if c == 1 {
+                lvl = 1
+            }
+            cells.push({
+                label: d.to_string(),
+                date: ds,
+                ymd: ymd,
+                level: lvl,
+                is_today: ds == today_str,
+                is_selected: ds == sel_str,
+            })
+            d = d + 1
+        }
+        months.push({
+            month: m,
+            title: f"${m}月",
+            count: m_cnt,
+            cells: cells,
+        })
+        m = m + 1
+    }
+    return months
+}
+
+/// CALENDAR-007 (v0.4.0): Compact summary object for top due-reminder banner.
+pub fn build_due_banner(items List<CalDueReminder>) {
+    if items.len() == 0 {
+        return {
+            has_due: false,
+            count: 0,
+            key: "",
+            event_id: "",
+            title: "",
+            time_label: "",
+            state_label: "",
+            location: "",
+            day_date: "",
+            start_ymd: 0,
+        }
+    }
+    let top = items[0]
+    let dpart = date_of_dt(top.start)
+    let tpart = time_of_dt(top.start)
+    var ymd = 0
+    if dpart.len() >= 10 {
+        let yy = parse_pos_int(dpart.split("-")[0])
+        let mm = parse_pos_int(dpart.split("-")[1])
+        let dd = parse_pos_int(dpart.split("-")[2])
+        ymd = ymd_of(yy, mm, dd)
+    }
+    var st_lbl = "即将开始"
+    if top.state == "due" {
+        if top.minutes_until <= 0 {
+            st_lbl = "进行中"
+        } else {
+            st_lbl = f"${top.minutes_until}分钟后"
+        }
+    } else if top.minutes_until > 0 {
+        st_lbl = f"${top.minutes_until}分钟后"
+    }
+    return {
+        has_due: true,
+        count: items.len(),
+        key: top.key,
+        event_id: top.event_id,
+        title: top.title,
+        time_label: tpart,
+        state_label: st_lbl,
+        location: top.location,
+        day_date: dpart,
+        start_ymd: ymd,
+    }
 }

@@ -1119,6 +1119,334 @@ class DailyUseApiTest(unittest.TestCase):
         self.assertFalse(unp["ok"])
         self.assertEqual(unp["err_code"], "recovery_unproven")
 
+    def test_08_year_view_exdate_reschedule_and_reminders(self) -> None:
+        d_root = self.switch_store("v040_year_exdate_rem")
+
+        # 1. Preferences accepts default_view="year"
+        pf = self.api_post(
+            "/api/v1/preferences/v2",
+            {
+                "week_start": "mon",
+                "default_view": "year",
+                "show_week_numbers": False,
+                "dark_mode": True,
+                "accent_color": "indigo",
+                "show_lunar": True,
+                "show_holidays_cn": True,
+                "show_almanac": False,
+            },
+        )
+        self.assertTrue(pf["ok"], pf)
+        self.assertEqual(pf["default_view"], "year")
+
+        # 2. Recurring solar event + skip-occurrence + detach-occurrence
+        rec_ev = self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "每日晨会",
+                "start": "2026-12-21 09:00",
+                "end": "2026-12-21 09:30",
+                "notes": "同步进度",
+                "all_day": False,
+                "category": "meeting",
+                "location": "会议室A",
+                "recurrence": "daily",
+                "recurrence_until": "2026-12-25",
+                "reminder_min": 15,
+            },
+        )
+        self.assertTrue(rec_ev["ok"], rec_ev)
+        rec_id = rec_ev["event"]["id"]
+        rev = rec_ev["rev"]
+
+        # Conflict rejected on stale rev
+        bad_skip = self.api_post(
+            "/api/v1/events/skip-occurrence",
+            {"id": rec_id, "expected_rev": rev - 1, "occurrence_date": "2026-12-22"},
+        )
+        self.assertFalse(bad_skip["ok"])
+        self.assertEqual(bad_skip["err_code"], "conflict")
+
+        # Skip 2026-12-22
+        sk = self.api_post(
+            "/api/v1/events/skip-occurrence",
+            {"id": rec_id, "expected_rev": rev, "occurrence_date": "2026-12-22"},
+        )
+        self.assertTrue(sk["ok"], sk)
+        self.assertEqual(sk["event"]["exdates"], "2026-12-22")
+        rev = sk["rev"]
+
+        # Detach 2026-12-23 into an edited standalone event at 11:00
+        det = self.api_post(
+            "/api/v1/events/detach-occurrence",
+            {
+                "id": rec_id,
+                "expected_rev": rev,
+                "occurrence_date": "2026-12-23",
+                "title": "晨会（临时改期）",
+                "start": "2026-12-23 11:00",
+                "end": "2026-12-23 11:45",
+                "notes": "改至11点",
+            },
+        )
+        self.assertTrue(det["ok"], det)
+        self.assertEqual(det["event"]["recurrence"], "")
+        self.assertEqual(det["event"]["category"], "meeting")
+        self.assertEqual(det["event"]["location"], "会议室A")
+        self.assertEqual(det["event"]["start"], "2026-12-23 11:00")
+        rev = det["rev"]
+
+        # Verify expansion over 2026-12-21..2026-12-25: 21(orig), 22(skipped), 23(detached only), 24(orig), 25(orig)
+        lst = self.api_get("/api/v1/events", {"from_date": "2026-12-21", "to_date": "2026-12-25"})
+        self.assertTrue(lst["ok"], lst)
+        occ_pairs = sorted((e["start"], e["title"]) for e in lst["events"])
+        self.assertEqual(
+            occ_pairs,
+            [
+                ("2026-12-21 09:00", "每日晨会"),
+                ("2026-12-23 11:00", "晨会（临时改期）"),
+                ("2026-12-24 09:00", "每日晨会"),
+                ("2026-12-25 09:00", "每日晨会"),
+            ],
+        )
+
+        # 3. Lunar yearly recurrence + skip-occurrence
+        lunar_ev = self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "春节家宴",
+                "start": "2025-01-29 18:00",
+                "end": "2025-01-29 20:00",
+                "notes": "",
+                "all_day": False,
+                "category": "personal",
+                "location": "",
+                "recurrence": "lunar_yearly",
+                "recurrence_until": "2027-12-31",
+                "reminder_min": -1,
+            },
+        )
+        self.assertTrue(lunar_ev["ok"], lunar_ev)
+        rev = lunar_ev["rev"]
+        l_skip = self.api_post(
+            "/api/v1/events/skip-occurrence",
+            {"id": lunar_ev["event"]["id"], "expected_rev": rev, "occurrence_date": "2026-02-17"},
+        )
+        self.assertTrue(l_skip["ok"], l_skip)
+        rev = l_skip["rev"]
+        feb26 = self.api_get("/api/v1/events", {"from_date": "2026-02-01", "to_date": "2026-02-28"})
+        self.assertEqual(feb26["count"], 0, "2026 lunar 1-1 occurrence must be skipped")
+        feb27 = self.api_get("/api/v1/events", {"from_date": "2027-02-01", "to_date": "2027-02-28"})
+        self.assertEqual(feb27["count"], 1, "2027 lunar 1-1 occurrence must remain")
+
+        # 4. ICS export & import preserves EXDATE
+        ics_exp = self.api_get("/api/v1/export/ics")
+        self.assertTrue(ics_exp["ok"], ics_exp)
+        self.assertIn("EXDATE;VALUE=DATE:20261222,20261223", ics_exp["ics"])
+        self.switch_store("v040_ics_rt")
+        ics_imp = self.api_post("/api/v1/import/ics", {"ics_text": ics_exp["ics"]})
+        self.assertTrue(ics_imp["ok"], ics_imp)
+        self.assertGreaterEqual(ics_imp["imported"], 3)
+        rt_lst = self.api_get("/api/v1/events", {"from_date": "2026-12-21", "to_date": "2026-12-25"})
+        rt_starts = sorted(e["start"] for e in rt_lst["events"])
+        self.assertNotIn("2026-12-22 09:00", rt_starts)
+        self.assertNotIn("2026-12-23 09:00", rt_starts)
+        self.assertIn("2026-12-23 11:00", rt_starts)
+
+        # Switch back to main v040 store
+        self.api_post("/api/v1/test/setup", {"data_dir": str(d_root)})
+
+        # 5. Quick reschedule (+1 day & preserving multi-day span + Time-Hub fields)
+        hub_ev = self.api_post(
+            "/api/v1/events/create-hub",
+            {
+                "title": "架构评审",
+                "start": "2026-05-10 14:00",
+                "end": "2026-05-11 16:00",
+                "notes": "两天专项",
+                "all_day": False,
+                "category": "focus",
+                "location": "二楼大厅",
+                "recurrence": "",
+                "recurrence_until": "",
+                "reminder_min": 30,
+                "kind": "focus_block",
+                "layer_id": "local",
+                "origin_year": 0,
+                "refs_json": '[{"type":"goal","id":"g1","label":"Q2发布","uri":"auto://goals/g1"}]',
+                "status": "planned",
+            },
+        )
+        self.assertTrue(hub_ev["ok"], hub_ev)
+        rev = hub_ev["rev"]
+        rs = self.api_post(
+            "/api/v1/events/reschedule",
+            {
+                "id": hub_ev["event"]["id"],
+                "expected_rev": rev,
+                "new_date": "2026-05-12",
+                "new_start_hhmm": "",
+                "new_end_hhmm": "",
+            },
+        )
+        self.assertTrue(rs["ok"], rs)
+        self.assertEqual(rs["event"]["start"], "2026-05-12 14:00")
+        self.assertEqual(rs["event"]["end"], "2026-05-13 16:00")
+        self.assertEqual(rs["event"]["kind"], "focus_block")
+        self.assertIn("Q2发布", rs["event"]["refs_json"])
+        rev = rs["rev"]
+
+        # 6. Year summary heatmap aggregation
+        ys = self.api_get("/api/v1/year-summary", {"year": 2026})
+        self.assertTrue(ys["ok"], ys)
+        self.assertEqual(ys["year"], 2026)
+        self.assertGreaterEqual(ys["total_events"], 5)
+        self.assertGreaterEqual(ys["busy_days"], 6)
+        m_counts = [int(x) for x in ys["month_counts_csv"].split(",")]
+        self.assertEqual(len(m_counts), 12)
+        self.assertEqual(m_counts[4], 1, f"May has 1 multi-day event: {m_counts}")
+        self.assertGreaterEqual(m_counts[11], 4, f"Dec has >=4 occurrences: {m_counts}")
+        self.assertIn("20260512:1", ys["day_counts_rules"])
+        self.assertIn("20260513:1", ys["day_counts_rules"])
+        self.assertNotIn("20261222:", ys["day_counts_rules"])
+
+        # 7. Due reminders engine (fake clock is 2026-12-25 09:30)
+        # Due event: 09:40 with 15m advance -> trigger 09:25 <= 09:30
+        rem_due = self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "版本发布检查",
+                "start": "2026-12-25 09:40",
+                "end": "2026-12-25 10:10",
+                "notes": "",
+                "all_day": False,
+                "category": "important",
+                "location": "线上",
+                "recurrence": "",
+                "recurrence_until": "",
+                "reminder_min": 15,
+            },
+        )
+        self.assertTrue(rem_due["ok"], rem_due)
+        # Upcoming event: 10:15 with 15m advance -> trigger 10:00 (30m from 09:30 <= 60m)
+        rem_up = self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "客户演示",
+                "start": "2026-12-25 10:15",
+                "end": "2026-12-25 11:00",
+                "notes": "",
+                "all_day": False,
+                "category": "meeting",
+                "location": "",
+                "recurrence": "",
+                "recurrence_until": "",
+                "reminder_min": 15,
+            },
+        )
+        self.assertTrue(rem_up["ok"], rem_up)
+        # Far-away event: 18:00 -> outside 60m window
+        rem_far = self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "晚间复盘",
+                "start": "2026-12-25 18:00",
+                "end": "2026-12-25 19:00",
+                "notes": "",
+                "all_day": False,
+                "category": "personal",
+                "location": "",
+                "recurrence": "",
+                "recurrence_until": "",
+                "reminder_min": 15,
+            },
+        )
+        self.assertTrue(rem_far["ok"], rem_far)
+        rev_before_dismiss = rem_far["rev"]
+
+        due_res = self.api_get("/api/v1/reminders/due", {"window_min": 60})
+        self.assertTrue(due_res["ok"], due_res)
+        self.assertEqual(due_res["now_dt"], "2026-12-25 09:30")
+        by_t = {it["title"]: it for it in due_res["items"]}
+        self.assertIn("版本发布检查", by_t)
+        self.assertEqual(by_t["版本发布检查"]["state"], "due")
+        self.assertEqual(by_t["版本发布检查"]["minutes_until"], 10)
+        self.assertIn("客户演示", by_t)
+        self.assertEqual(by_t["客户演示"]["state"], "upcoming")
+        self.assertEqual(by_t["客户演示"]["minutes_until"], 45)
+        self.assertNotIn("晚间复盘", by_t)
+
+        # Dismiss does not mutate event store rev
+        dis = self.api_post("/api/v1/reminders/dismiss", {"reminder_key": by_t["版本发布检查"]["key"]})
+        self.assertTrue(dis["ok"], dis)
+        self.assertTrue(dis["dismissed"])
+        st_after = self.api_get("/api/v1/status")
+        self.assertEqual(st_after["rev"], rev_before_dismiss, "dismiss must not bump event rev")
+
+        due_after = self.api_get("/api/v1/reminders/due", {"window_min": 60})
+        titles_after = [it["title"] for it in due_after["items"]]
+        self.assertNotIn("版本发布检查", titles_after)
+        self.assertIn("客户演示", titles_after)
+
+        # 8. FeaturePack /api/fp/v1/due-reminders authorization check
+        policy = {
+            "entries": [
+                {
+                    "cred": "cred-notify",
+                    "principal": "auto-notify",
+                    "app_id": "000-desktop",
+                    "operations": ["due_reminders"],
+                    "scopes": ["calendar:reminders"],
+                }
+            ]
+        }
+        (d_root / "fp-policy.json").write_text(json.dumps(policy), encoding="utf-8")
+        fp_ok = self.api_post(
+            "/api/fp/v1/due-reminders",
+            {
+                "cred": "cred-notify",
+                "interface_version": "calendar.fpack/1",
+                "scope": "calendar:reminders",
+                "window_min": 60,
+            },
+        )
+        self.assertTrue(fp_ok["ok"], fp_ok)
+        self.assertTrue(any(it["title"] == "客户演示" for it in fp_ok["items"]))
+
+        fp_deny = self.api_post(
+            "/api/fp/v1/due-reminders",
+            {
+                "cred": "bad-cred",
+                "interface_version": "calendar.fpack/1",
+                "scope": "calendar:reminders",
+                "window_min": 60,
+            },
+        )
+        self.assertFalse(fp_deny["ok"])
+        self.assertEqual(fp_deny["err_code"], "permission_denied")
+
+        # 9. recovery_unproven refuses skip & reschedule strictly
+        (d_root / "store" / "manifest.json").unlink()
+        (d_root / "store" / "identity.json").write_text('{"schema_version":99}', encoding="utf-8")
+        sk_unp = self.api_post(
+            "/api/v1/events/skip-occurrence",
+            {"id": rec_id, "expected_rev": rev_before_dismiss, "occurrence_date": "2026-12-24"},
+        )
+        self.assertFalse(sk_unp["ok"])
+        self.assertEqual(sk_unp["err_code"], "recovery_unproven")
+        rs_unp = self.api_post(
+            "/api/v1/events/reschedule",
+            {
+                "id": hub_ev["event"]["id"],
+                "expected_rev": rev_before_dismiss,
+                "new_date": "2026-05-14",
+                "new_start_hhmm": "",
+                "new_end_hhmm": "",
+            },
+        )
+        self.assertFalse(rs_unp["ok"])
+        self.assertEqual(rs_unp["err_code"], "recovery_unproven")
+
 
 if __name__ == "__main__":
     unittest.main()

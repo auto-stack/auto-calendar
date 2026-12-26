@@ -5,7 +5,7 @@
 // 复用自有 calendarfp 通用组件包（MiniCalendarWidget）与 workitemsfp（FpScheduleTasksPanel）。
 
 use calendar_store: CalendarStore
-use calendar_util: build_mini_grid, build_month_grid, build_week_columns, build_display_events, weekdays_header, weekdays_long_header, period_title, selected_lunar_text, selected_almanac, has_external_layers, fmt_hours_min
+use calendar_util: build_mini_grid, build_month_grid, build_week_columns, build_year_months, build_due_banner, build_display_events, weekdays_header, weekdays_long_header, period_title, selected_lunar_text, selected_almanac, has_external_layers, fmt_hours_min
 use workitemsfp.fp_schedule_tasks_panel: FpScheduleTasksPanel, FpScheduleTaskRow
 // PLAN-056 T-02：官方主题包主题名导入（031 合同消费面）
 use themes.themes: Auto
@@ -36,6 +36,12 @@ style day_badge_today = "w-6 h-6 p-0 border-0 rounded-full bg-primary/15 text-pr
 style day_badge_other = "w-6 h-6 p-0 border-0 rounded-full bg-transparent text-muted-foreground/45 text-xs font-normal flex items-center justify-center"
 style week_col_sel = "w-[144px] min-h-[156px] bg-primary/5 border border-primary rounded-xl p-2.5 gap-1.5"
 style week_col_idle = "w-[144px] min-h-[156px] bg-card border border-border rounded-xl p-2.5 gap-1.5"
+style year_month_card = "w-[184px] bg-card border border-border rounded-xl p-2.5 gap-1.5"
+style hm_cell_0 = "w-5 h-5 p-0 border-0 rounded bg-muted/40 text-[10px] text-muted-foreground hover:bg-accent flex items-center justify-center"
+style hm_cell_1 = "w-5 h-5 p-0 border-0 rounded bg-primary/25 text-[10px] text-foreground font-medium hover:bg-primary/35 flex items-center justify-center"
+style hm_cell_2 = "w-5 h-5 p-0 border-0 rounded bg-primary/55 text-[10px] text-primary-foreground font-semibold hover:bg-primary/65 flex items-center justify-center"
+style hm_cell_3 = "w-5 h-5 p-0 border-0 rounded bg-primary text-[10px] text-primary-foreground font-bold hover:bg-primary/90 flex items-center justify-center"
+style hm_cell_today = "w-5 h-5 p-0 border border-amber-400 rounded bg-primary text-[10px] text-primary-foreground font-bold flex items-center justify-center"
 
 // Data-identity category colors (exempt under autoui-style Rule 5)
 style pill_work = "w-full px-1.5 py-0.5 rounded text-[11px] font-medium truncate bg-indigo-500/15 text-indigo-700 border-l-2 border-indigo-500"
@@ -91,6 +97,10 @@ widget App {
         FilterByRef(str),
         ClearRefFilter,
         SetEventStatus(str, int, str),
+        OpenYearMonth(int),
+        SkipOccurrence(str, int, str),
+        RescheduleTomorrow(str, int, str),
+        DismissReminder(str),
         FormKind(str),
         FormOriginYear(str),
         FormRefs(str),
@@ -151,6 +161,8 @@ widget App {
         mini_cells => build_mini_grid(.store.year, .store.month, .store.today, .store.selected_date, .store.week_start, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus, .store.show_layer_contacts, .store.show_layer_goals, .store.show_layer_other)
         month_cells => build_month_grid(.store.view_mode, .store.year, .store.month, .store.today, .store.selected_date, .store.week_start, .store.show_week_numbers, .store.show_lunar, .store.show_holidays_cn, .store.holiday_override_spec, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus, .store.show_layer_contacts, .store.show_layer_goals, .store.show_layer_other)
         week_cols => build_week_columns(.store.view_mode, .store.selected_ymd, .store.today, .store.selected_date, .store.week_start, .store.show_lunar, .store.show_holidays_cn, .store.holiday_override_spec, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus, .store.show_layer_contacts, .store.show_layer_goals, .store.show_layer_other)
+        year_months => build_year_months(.store.view_mode, .store.year, .store.today, .store.selected_date, .store.week_start, .store.year_month_counts_csv, .store.year_day_counts_rules)
+        due_banner => build_due_banner(.store.due_reminders)
         sel_lunar_text => selected_lunar_text(.store.show_lunar, .store.selected_ymd)
         sel_almanac => selected_almanac(.store.show_almanac, .store.selected_ymd)
         has_ext_layers => has_external_layers(.store.month_events)
@@ -196,7 +208,7 @@ widget App {
                         }
                         row {
                             style: toolbar_pill_group
-                            if .store.view_mode == "week" || .store.view_mode == "day" {
+                            if .store.view_mode == "year" || .store.view_mode == "week" || .store.view_mode == "day" {
                                 button "<" {
                                     onclick: .PrevPeriod
                                     variant: "ghost"
@@ -214,7 +226,7 @@ widget App {
                                 variant: "ghost"
                                 style: "h-8 w-auto px-2.5 border-0 rounded-md hover:bg-accent text-foreground text-xs font-semibold transition-colors"
                             }
-                            if .store.view_mode == "week" || .store.view_mode == "day" {
+                            if .store.view_mode == "year" || .store.view_mode == "week" || .store.view_mode == "day" {
                                 button ">" {
                                     onclick: .NextPeriod
                                     variant: "ghost"
@@ -234,6 +246,11 @@ widget App {
                     // Center: Multi-View Segmented Switcher
                     row {
                         style: toolbar_seg_group
+                        button "年" {
+                            onclick: .SetView("year")
+                            variant: "ghost"
+                            style: if .store.view_mode == "year" { seg_tab_on } else { seg_tab_off }
+                        }
                         button "月" {
                             onclick: .SetView("month")
                             variant: "ghost"
@@ -311,6 +328,37 @@ widget App {
                     row {
                         style: "w-full px-4 py-1.5 bg-destructive/10 border-b border-destructive/20 items-center justify-between"
                         text f"操作失败：${.store.store_err}" { style: "text-xs text-destructive font-medium" }
+                    }
+                }
+
+                // ── CALENDAR-007 (v0.4.0): Due / Upcoming Reminder Banner ────
+                if .due_banner.has_due {
+                    row {
+                        style: "w-full px-4 py-1.5 bg-amber-500/12 border-b border-amber-500/30 items-center justify-between gap-2"
+                        row {
+                            style: "w-auto items-center gap-2 min-w-0"
+                            text f"🔔 ${.due_banner.state_label}" { style: "text-xs font-bold text-amber-500 shrink-0" }
+                            text f"${.due_banner.time_label} ${.due_banner.title}" { style: "text-xs font-semibold text-foreground truncate" }
+                            if .due_banner.location != "" {
+                                text f"· ${.due_banner.location}" { style: "text-xs text-muted-foreground truncate" }
+                            }
+                            if .due_banner.count > 1 {
+                                text f"（共 ${.due_banner.count} 条提醒）" { style: "text-[11px] text-amber-500 shrink-0" }
+                            }
+                        }
+                        row {
+                            style: "w-auto items-center gap-1 shrink-0"
+                            button "查看" {
+                                onclick: .JumpToDate(.due_banner.day_date, .due_banner.start_ymd)
+                                variant: "ghost"
+                                style: ghost_btn
+                            }
+                            button "知道了" {
+                                onclick: .DismissReminder(.due_banner.key)
+                                variant: "ghost"
+                                style: chip_on
+                            }
+                        }
                     }
                 }
 
@@ -697,6 +745,82 @@ widget App {
                                         oninput: .IcsDraftEdit
                                         placeholder: "在此粘贴标准 .ics 日历内容…"
                                         style: "w-full h-20 rounded-lg border border-border bg-background p-2 text-xs font-mono text-foreground outline-none focus:ring-1 focus:ring-primary"
+                                    }
+                                }
+                            }
+                        }
+
+                        // ── View Y: Full-Year 12-Month Heatmap Overview (v0.4.0) ──
+                        if .store.view_mode == "year" {
+                            col {
+                                style: "w-full flex-1 gap-2.5"
+                                row {
+                                    style: "w-full items-center justify-between px-1"
+                                    text f"${.store.year}年 全年概览 · 共 ${.store.year_total_events} 项日程 · ${.store.year_busy_days} 个忙碌日" { style: "text-xs font-semibold text-foreground" }
+                                    row {
+                                        style: "w-auto items-center gap-1.5"
+                                        text "密度" { style: "text-[11px] text-muted-foreground" }
+                                        text "0" { style: "w-4 h-4 rounded bg-muted/40 text-[9px] text-muted-foreground text-center" }
+                                        text "1" { style: "w-4 h-4 rounded bg-primary/25 text-[9px] text-foreground text-center" }
+                                        text "2" { style: "w-4 h-4 rounded bg-primary/55 text-[9px] text-primary-foreground text-center" }
+                                        text "3+" { style: "w-5 h-4 rounded bg-primary text-[9px] text-primary-foreground text-center" }
+                                    }
+                                }
+                                scroll (axis: "y", style: "w-full flex-1") {
+                                    row {
+                                        style: "w-full flex-wrap gap-2.5"
+                                        for ym in .year_months {
+                                            col {
+                                                style: year_month_card
+                                                row {
+                                                    style: "w-full items-center justify-between pb-1 border-b border-border/60"
+                                                    button ym.title {
+                                                        onclick: .OpenYearMonth(ym.month)
+                                                        variant: "ghost"
+                                                        style: "h-6 w-auto px-1.5 border-0 rounded text-xs font-bold text-foreground hover:text-primary hover:bg-primary/10"
+                                                    }
+                                                    text f"${ym.count} 项" { style: "text-[10px] text-muted-foreground" }
+                                                }
+                                                grid {
+                                                    cols: 7
+                                                    gap: 1
+                                                    style: "w-full"
+                                                    for wd in .mini_weekdays {
+                                                        grid-item {
+                                                            text wd { style: "text-[9px] text-muted-foreground/70 text-center" }
+                                                        }
+                                                    }
+                                                }
+                                                grid {
+                                                    cols: 7
+                                                    gap: 1
+                                                    style: "w-full"
+                                                    for d in ym.cells {
+                                                        grid-item {
+                                                            if d.level < 0 {
+                                                                text "" { style: "w-5 h-5" }
+                                                            } else {
+                                                                button d.label {
+                                                                    onclick: .JumpToDate(d.date, d.ymd)
+                                                                    variant: "ghost"
+                                                                    style: if d.is_today {
+                                                                        hm_cell_today
+                                                                    } else if d.level >= 3 {
+                                                                        hm_cell_3
+                                                                    } else if d.level == 2 {
+                                                                        hm_cell_2
+                                                                    } else if d.level == 1 {
+                                                                        hm_cell_1
+                                                                    } else {
+                                                                        hm_cell_0
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1422,10 +1546,28 @@ widget App {
                                                 }
                                             }
                                         }
-                                        if ev.notes != "" {
-                                            text ev.notes { style: "text-xs text-muted-foreground" }
-                                        }
-                                    }
+                                         if ev.notes != "" {
+                                             text ev.notes { style: "text-xs text-muted-foreground" }
+                                         }
+                                         if ev.layer_id == "local" || ev.layer_id == "" {
+                                             row {
+                                                 style: "w-full items-center gap-1 pt-0.5"
+                                                 if ev.recurrence != "" {
+                                                     button "跳过此日" {
+                                                         onclick: .SkipOccurrence(ev.id, .store.store_rev, ev.day_date)
+                                                         variant: "ghost"
+                                                         style: "h-6 w-auto px-1.5 border border-border rounded text-[10px] text-muted-foreground hover:text-foreground hover:bg-accent"
+                                                     }
+                                                 } else {
+                                                     button "+1天" {
+                                                         onclick: .RescheduleTomorrow(ev.id, .store.store_rev, ev.day_date)
+                                                         variant: "ghost"
+                                                         style: "h-6 w-auto px-1.5 border border-border rounded text-[10px] text-muted-foreground hover:text-foreground hover:bg-accent"
+                                                     }
+                                                 }
+                                             }
+                                         }
+                                     }
                                 }
                             }
                         }
@@ -1518,6 +1660,10 @@ widget App {
         .FilterByRef(rq) -> { store.FilterByRef(rq) }
         .ClearRefFilter -> { store.ClearRefFilter() }
         .SetEventStatus(id, rev, st) -> { store.SetEventStatus(id, rev, st) }
+        .OpenYearMonth(m) -> { store.OpenYearMonth(m) }
+        .SkipOccurrence(id, rev, occ_d) -> { store.SkipOccurrence(id, rev, occ_d) }
+        .RescheduleTomorrow(id, rev, occ_d) -> { store.RescheduleTomorrow(id, rev, occ_d) }
+        .DismissReminder(rkey) -> { store.DismissReminder(rkey) }
         .FormKind(kd) -> { store.FormKind(kd) }
         .FormOriginYear(v) -> { store.FormOriginYear(v) }
         .FormRefs(v) -> { store.FormRefs(v) }

@@ -46,6 +46,7 @@ pub type CalEvent = {
     source_app: str
     source_entity_id: str
     status: str
+    exdates: str
 }
 
 pub type CalPreferences = {
@@ -129,6 +130,46 @@ pub type CalTimeAudit = {
     personal_min: int
     important_min: int
     focus_min: int
+}
+
+/// CALENDAR-007 (v0.4.0): Year view heatmap summary
+pub type CalYearSummary = {
+    ok: bool
+    err_code: str
+    year: int
+    total_events: int
+    busy_days: int
+    month_counts_csv: str
+    day_counts_rules: str
+}
+
+/// CALENDAR-007 (v0.4.0): Single due or upcoming reminder entry
+pub type CalDueReminder = {
+    key: str
+    event_id: str
+    title: str
+    start: str
+    end: str
+    category: str
+    location: str
+    reminder_min: int
+    state: str
+    minutes_until: int
+}
+
+pub type CalRemindersResult = {
+    ok: bool
+    err_code: str
+    now_dt: str
+    count: int
+    items: []CalDueReminder
+}
+
+pub type CalReminderDismissResult = {
+    ok: bool
+    err_code: str
+    key: str
+    dismissed: bool
 }
 
 pub type IcsResult = {
@@ -375,6 +416,47 @@ pub fn time_audit(from_date str, to_date str) CalTimeAudit {
     return db.time_audit(from_date, to_date)
 }
 
+// ═══════════════════════════════════════════════════════════
+// CALENDAR-007 (v0.4.0): EXDATE, detach/reschedule, Year View
+// heatmap summary, and due reminders engine
+// ═══════════════════════════════════════════════════════════
+
+/// Skip one single occurrence of a recurring event via EXDATE (optimistic lock).
+#[api(method = "POST", path = "/api/v1/events/skip-occurrence")]
+pub fn event_skip_occurrence(id str, expected_rev int, occurrence_date str) EventResult {
+    return db.event_skip_occurrence(id, expected_rev, occurrence_date)
+}
+
+/// Detach one occurrence from a recurring series into an edited standalone event.
+#[api(method = "POST", path = "/api/v1/events/detach-occurrence")]
+pub fn event_detach_occurrence(id str, expected_rev int, occurrence_date str, title str, start str, end str, notes str) EventResult {
+    return db.event_detach_occurrence(id, expected_rev, occurrence_date, title, start, end, notes)
+}
+
+/// Quick reschedule an event to a new date (and optional start/end HH:mm), preserving span & all attributes.
+#[api(method = "POST", path = "/api/v1/events/reschedule")]
+pub fn event_reschedule(id str, expected_rev int, new_date str, new_start_hhmm str, new_end_hhmm str) EventResult {
+    return db.event_reschedule(id, expected_rev, new_date, new_start_hhmm, new_end_hhmm)
+}
+
+/// Full-year heatmap summary (month counts + compact YYYYMMDD:N day density string).
+#[api(method = "GET", path = "/api/v1/year-summary")]
+pub fn year_summary(year int) CalYearSummary {
+    return db.year_summary(year)
+}
+
+/// Query currently due or upcoming reminders within window_min minutes based on backend wall clock.
+#[api(method = "GET", path = "/api/v1/reminders/due")]
+pub fn reminders_due(window_min int) CalRemindersResult {
+    return db.reminders_due(window_min)
+}
+
+/// Persist dismissal for one reminder key ("<event_id>@<occ_start>").
+#[api(method = "POST", path = "/api/v1/reminders/dismiss")]
+pub fn reminder_dismiss(reminder_key str) CalReminderDismissResult {
+    return db.reminder_dismiss(reminder_key)
+}
+
 /// Export all persisted events to RFC 5545 iCalendar (.ics) text.
 #[api(method = "GET", path = "/api/v1/export/ics")]
 pub fn export_ics() IcsResult {
@@ -530,4 +612,10 @@ pub fn fp_v1_layer_remove(cred str, interface_version str, scope str, layer_id s
 #[api(method = "POST", path = "/api/fp/v1/lunar")]
 pub fn fp_v1_lunar(cred str, interface_version str, scope str, date str) CalLunarInfo {
     return db.fp_lunar(cred, interface_version, scope, date)
+}
+
+/// CALENDAR-007: Managed FeaturePack due reminders feed for desktop shell / notification daemon.
+#[api(method = "POST", path = "/api/fp/v1/due-reminders")]
+pub fn fp_v1_due_reminders(cred str, interface_version str, scope str, window_min int) CalRemindersResult {
+    return db.fp_due_reminders(cred, interface_version, scope, window_min)
 }
