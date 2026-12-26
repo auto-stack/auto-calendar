@@ -67,3 +67,5 @@ auto run -r vm  # VM 原生窗口（同一 Rust 后端 17821）
 - **CALENDAR-003**（2026-11-07，归档）：当前 SDK 文件写入与删除回读确认兼容。
 - **TODO-009**（2026-12-05）：接入 `workitemsfp 0.2.0` 与服务端代理（`/api/v1/work-items/*`），fail-closed 隔离本地事件。
 - **v0.1.0 / CALENDAR-004**（2026-12-25，tag `v0.1.0`）：全屏三栏桌面工作台（月/周自适应换行/日/日程）、富事件与重复规则、搜索/偏好/`.ics`、`calendarfp 0.1.0` 通用组件包与 AutoOS 桌面时钟浮层联动。
+- **v0.2.0 / CALENDAR-005**（2026-12-26，tag `v0.2.0`）：1900–2100 离线农历/二十四节气/传统节日、2025–2027 法定节假日调休（含本地热更）、`lunar_yearly` 农历年度重复、可选现代老黄历卡片与 `calendar.fpack/1` 基础受管接口。
+- **v0.3.0 / CALENDAR-006**（2026-12-26，tag `v0.3.0`）：时间中枢协议（多源图层、`event/milestone/focus_block` 纪念日倒数与专注时间盒、`refs` 关联筛选、时间投入复盘）及 `calendar.fpack/1` 幂等外部图层同步（`calendar:layer.publish`、`calendar:lunar`）。

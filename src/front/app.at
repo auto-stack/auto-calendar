@@ -5,7 +5,7 @@
 // 复用自有 calendarfp 通用组件包（MiniCalendarWidget）与 workitemsfp（FpScheduleTasksPanel）。
 
 use calendar_store: CalendarStore
-use calendar_util: build_mini_grid, build_month_grid, build_week_columns, build_display_events, weekdays_header, weekdays_long_header, period_title, selected_lunar_text, selected_almanac
+use calendar_util: build_mini_grid, build_month_grid, build_week_columns, build_display_events, weekdays_header, weekdays_long_header, period_title, selected_lunar_text, selected_almanac, has_external_layers, fmt_hours_min
 use workitemsfp.fp_schedule_tasks_panel: FpScheduleTasksPanel, FpScheduleTaskRow
 // PLAN-056 T-02：官方主题包主题名导入（031 合同消费面）
 use themes.themes: Auto
@@ -86,6 +86,14 @@ widget App {
         ToggleShowHolidaysCn,
         ToggleShowAlmanac,
         ToggleAlmanacDetail,
+        ToggleLayer(str),
+        ToggleAudit,
+        FilterByRef(str),
+        ClearRefFilter,
+        SetEventStatus(str, int, str),
+        FormKind(str),
+        FormOriginYear(str),
+        FormRefs(str),
         ToggleCategory(str),
         ShowAllCategories,
         SetSearchQuery(str),
@@ -140,14 +148,21 @@ widget App {
         toolbar_title => period_title(.store.view_mode, .store.year, .store.month, .store.selected_date, .store.selected_ymd, .store.week_start)
         mini_weekdays => weekdays_header(.store.week_start)
         full_weekdays => weekdays_long_header(.store.week_start)
-        mini_cells => build_mini_grid(.store.year, .store.month, .store.today, .store.selected_date, .store.week_start, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
-        month_cells => build_month_grid(.store.view_mode, .store.year, .store.month, .store.today, .store.selected_date, .store.week_start, .store.show_week_numbers, .store.show_lunar, .store.show_holidays_cn, .store.holiday_override_spec, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
-        week_cols => build_week_columns(.store.view_mode, .store.selected_ymd, .store.today, .store.selected_date, .store.week_start, .store.show_lunar, .store.show_holidays_cn, .store.holiday_override_spec, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
+        mini_cells => build_mini_grid(.store.year, .store.month, .store.today, .store.selected_date, .store.week_start, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus, .store.show_layer_contacts, .store.show_layer_goals, .store.show_layer_other)
+        month_cells => build_month_grid(.store.view_mode, .store.year, .store.month, .store.today, .store.selected_date, .store.week_start, .store.show_week_numbers, .store.show_lunar, .store.show_holidays_cn, .store.holiday_override_spec, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus, .store.show_layer_contacts, .store.show_layer_goals, .store.show_layer_other)
+        week_cols => build_week_columns(.store.view_mode, .store.selected_ymd, .store.today, .store.selected_date, .store.week_start, .store.show_lunar, .store.show_holidays_cn, .store.holiday_override_spec, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus, .store.show_layer_contacts, .store.show_layer_goals, .store.show_layer_other)
         sel_lunar_text => selected_lunar_text(.store.show_lunar, .store.selected_ymd)
         sel_almanac => selected_almanac(.store.show_almanac, .store.selected_ymd)
-        visible_day_events => build_display_events(true, .store.day_events, .store.today, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
-        agenda_month_events => build_display_events(.store.view_mode == "agenda" && .store.search_active == false, .store.month_events, .store.today, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
-        agenda_search_events => build_display_events(.store.view_mode == "agenda" && .store.search_active, .store.search_results, .store.today, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
+        has_ext_layers => has_external_layers(.store.month_events)
+        audit_total_lbl => fmt_hours_min(.store.audit_total_min)
+        audit_work_lbl => fmt_hours_min(.store.audit_work_min)
+        audit_meeting_lbl => fmt_hours_min(.store.audit_meeting_min)
+        audit_personal_lbl => fmt_hours_min(.store.audit_personal_min)
+        audit_important_lbl => fmt_hours_min(.store.audit_important_min)
+        audit_focus_lbl => fmt_hours_min(.store.audit_focus_min)
+        visible_day_events => build_display_events(true, .store.day_events, .store.today, .store.today_ymd, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus, .store.show_layer_contacts, .store.show_layer_goals, .store.show_layer_other)
+        agenda_month_events => build_display_events(.store.view_mode == "agenda" && .store.search_active == false, .store.month_events, .store.today, .store.today_ymd, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus, .store.show_layer_contacts, .store.show_layer_goals, .store.show_layer_other)
+        agenda_search_events => build_display_events(.store.view_mode == "agenda" && .store.search_active, .store.search_results, .store.today, .store.today_ymd, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus, .store.show_layer_contacts, .store.show_layer_goals, .store.show_layer_other)
         visible_agenda_events => if .store.search_active { .agenda_search_events } else { .agenda_month_events }
     }
 
@@ -407,6 +422,32 @@ widget App {
                             }
                         }
 
+                        // External Projection Layers (shown automatically when external apps publish layers)
+                        if .has_ext_layers {
+                            col {
+                                style: "w-full gap-1 pt-1 border-t border-border/60"
+                                text "扩展图层" { style: section_heading }
+                                row {
+                                    style: "w-full flex-wrap gap-1"
+                                    button "联系人" {
+                                        onclick: .ToggleLayer("contacts")
+                                        variant: "ghost"
+                                        style: if .store.show_layer_contacts { chip_on } else { chip_off }
+                                    }
+                                    button "个人规划" {
+                                        onclick: .ToggleLayer("goals")
+                                        variant: "ghost"
+                                        style: if .store.show_layer_goals { chip_on } else { chip_off }
+                                    }
+                                    button "其他图层" {
+                                        onclick: .ToggleLayer("other")
+                                        variant: "ghost"
+                                        style: if .store.show_layer_other { chip_on } else { chip_off }
+                                    }
+                                }
+                            }
+                        }
+
                         // Spacer
                         col { style: "flex-1" }
 
@@ -422,6 +463,11 @@ widget App {
                                 }
                                 row {
                                     style: "w-auto items-center gap-1"
+                                    button "复盘" {
+                                        onclick: .ToggleAudit
+                                        variant: "ghost"
+                                        style: if .store.show_audit { seg_tab_on } else { "h-6 w-auto px-1.5 border-0 rounded text-[11px] text-primary hover:bg-primary/10" }
+                                    }
                                     button ".ics" {
                                         onclick: .ToggleIcsPanel
                                         variant: "ghost"
@@ -441,6 +487,50 @@ widget App {
                     // ── Pane 2: Main Multi-View Canvas ───────────────────────
                     col {
                         style: "flex-1 min-w-0 p-3 gap-3"
+
+                        // ── Time Audit Drawer (CALENDAR-006 v0.3.0) ──────────
+                        if .store.show_audit {
+                            col {
+                                style: drawer_card
+                                row {
+                                    style: "w-full items-center justify-between"
+                                    text f"${.store.year}年${.store.month}月 时间投入复盘" { style: "text-sm font-bold text-foreground" }
+                                    button "✕" {
+                                        onclick: .ToggleAudit
+                                        variant: "ghost"
+                                        style: ghost_btn
+                                    }
+                                }
+                                row {
+                                    style: "w-full flex-wrap gap-2"
+                                    text f"总投入：${.audit_total_lbl}" { style: meta_chip_primary }
+                                    text f"日程：${.store.audit_ev_cnt} 项" { style: meta_chip }
+                                    text f"里程碑/纪念日：${.store.audit_ms_cnt} 项" { style: meta_chip }
+                                    text f"专注块完成：${.store.audit_focus_done}/${.store.audit_focus_total}" { style: meta_chip_primary }
+                                }
+                                row {
+                                    style: "w-full flex-wrap gap-2 pt-1"
+                                    text f"工作 ${.audit_work_lbl}" { style: tag_work }
+                                    text f"会议 ${.audit_meeting_lbl}" { style: tag_meeting }
+                                    text f"个人 ${.audit_personal_lbl}" { style: tag_personal }
+                                    text f"重要 ${.audit_important_lbl}" { style: tag_important }
+                                    text f"学习 ${.audit_focus_lbl}" { style: tag_focus }
+                                }
+                            }
+                        }
+
+                        // Active entity-ref filter banner
+                        if .store.ref_filter != "" {
+                            row {
+                                style: "w-full px-3 py-1.5 rounded-lg bg-primary/10 border border-primary/30 items-center justify-between"
+                                text f"关联筛选：${.store.ref_filter}（共 ${.visible_agenda_events.len()} 条记录）" { style: "text-xs font-medium text-primary" }
+                                button "清除筛选" {
+                                    onclick: .ClearRefFilter
+                                    variant: "ghost"
+                                    style: ghost_btn
+                                }
+                            }
+                        }
 
                         // ── Settings Drawer (top of canvas for instant visibility) ─
                         if .store.show_settings {
@@ -1132,6 +1222,40 @@ widget App {
                                     }
                                 }
 
+                                // Time-Hub Event Kind, Origin Year & Entity Refs (CALENDAR-006)
+                                col {
+                                    style: "gap-1"
+                                    text "事件类型" { style: form_label }
+                                    row {
+                                        style: "w-full flex-wrap gap-1"
+                                        button "日程" { onclick: .FormKind("event"), variant: "ghost", style: if .store.f_kind == "event" { chip_on } else { chip_off } }
+                                        button "纪念日/节点" { onclick: .FormKind("milestone"), variant: "ghost", style: if .store.f_kind == "milestone" { chip_on } else { chip_off } }
+                                        button "专注块" { onclick: .FormKind("focus_block"), variant: "ghost", style: if .store.f_kind == "focus_block" { chip_on } else { chip_off } }
+                                    }
+                                }
+                                if .store.f_kind == "milestone" {
+                                    col {
+                                        style: "gap-1"
+                                        text "起始年份（可选，用于周年计算，如 1995）" { style: form_label }
+                                        input {
+                                            value: .store.f_origin_year
+                                            oninput: .FormOriginYear
+                                            placeholder: "1995"
+                                            style: form_input
+                                        }
+                                    }
+                                }
+                                col {
+                                    style: "gap-1"
+                                    text "关联对象（@联系人 #目标，逗号分隔）" { style: form_label }
+                                    input {
+                                        value: .store.f_refs_text
+                                        oninput: .FormRefs
+                                        placeholder: "@张三, #Q1发布"
+                                        style: form_input
+                                    }
+                                }
+
                                 // Recurrence selector
                                 col {
                                     style: "gap-1"
@@ -1239,6 +1363,51 @@ widget App {
                                             }
                                         }
                                         text ev.title { style: "text-sm font-semibold text-foreground" }
+                                        if ev.kind_label != "" || ev.countdown_label != "" || ev.source_label != "" {
+                                            row {
+                                                style: "w-full flex-wrap items-center gap-1"
+                                                if ev.kind_label != "" {
+                                                    text ev.kind_label { style: meta_chip_primary }
+                                                }
+                                                if ev.countdown_label != "" {
+                                                    text ev.countdown_label { style: meta_chip }
+                                                }
+                                                if ev.source_label != "" {
+                                                    text ev.source_label { style: meta_chip }
+                                                }
+                                            }
+                                        }
+                                        if ev.kind == "focus_block" {
+                                            row {
+                                                style: "w-full items-center gap-1.5"
+                                                if ev.is_done {
+                                                    button "✓ 已完成" {
+                                                        onclick: .SetEventStatus(ev.id, .store.store_rev, "planned")
+                                                        variant: "ghost"
+                                                        style: chip_on
+                                                    }
+                                                } else {
+                                                    button "○ 标记完成" {
+                                                        onclick: .SetEventStatus(ev.id, .store.store_rev, "done")
+                                                        variant: "ghost"
+                                                        style: chip_off
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if ev.refs_label != "" {
+                                            row {
+                                                style: "w-full items-center justify-between gap-1"
+                                                text ev.refs_label { style: "text-[11px] text-primary truncate" }
+                                                if ev.first_ref_query != "" {
+                                                    button "关联记录" {
+                                                        onclick: .FilterByRef(ev.first_ref_query)
+                                                        variant: "ghost"
+                                                        style: "h-5 w-auto px-1.5 border-0 text-[10px] text-primary hover:bg-primary/10 rounded shrink-0"
+                                                    }
+                                                }
+                                            }
+                                        }
                                         if ev.location != "" {
                                             text f"📍 ${ev.location}" { style: "text-xs text-muted-foreground" }
                                         }
@@ -1344,6 +1513,14 @@ widget App {
         .ToggleShowHolidaysCn -> { store.ToggleShowHolidaysCn() }
         .ToggleShowAlmanac -> { store.ToggleShowAlmanac() }
         .ToggleAlmanacDetail -> { store.ToggleAlmanacDetail() }
+        .ToggleLayer(k) -> { store.ToggleLayer(k) }
+        .ToggleAudit -> { store.ToggleAudit() }
+        .FilterByRef(rq) -> { store.FilterByRef(rq) }
+        .ClearRefFilter -> { store.ClearRefFilter() }
+        .SetEventStatus(id, rev, st) -> { store.SetEventStatus(id, rev, st) }
+        .FormKind(kd) -> { store.FormKind(kd) }
+        .FormOriginYear(v) -> { store.FormOriginYear(v) }
+        .FormRefs(v) -> { store.FormRefs(v) }
         .ToggleCategory(cat) -> { store.ToggleCategory(cat) }
         .ShowAllCategories -> { store.ShowAllCategories() }
         .SetSearchQuery(q) -> { store.SetSearchQuery(q) }

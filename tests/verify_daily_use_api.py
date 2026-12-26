@@ -744,6 +744,381 @@ class DailyUseApiTest(unittest.TestCase):
         self.assertTrue(pf_leg["show_almanac"])
         self.assertFalse(pf_leg["show_holidays_cn"])
 
+    def test_07_time_hub_layers_refs_audit_and_fp_layer_publish(self) -> None:
+        d_root = self.switch_store("time_hub_v030")
+
+        # 1. Create milestone (with origin_year + lunar_yearly + contact ref) & focus blocks
+        ms = self.api_post(
+            "/api/v1/events/create-hub",
+            {
+                "title": "妈妈生日",
+                "start": "2026-12-26 00:00",
+                "end": "2026-12-26 23:59",
+                "notes": "买鲜花和蛋糕",
+                "all_day": True,
+                "category": "personal",
+                "location": "老家",
+                "recurrence": "lunar_yearly",
+                "recurrence_until": "",
+                "reminder_min": 1440,
+                "kind": "milestone",
+                "layer_id": "local",
+                "origin_year": 1968,
+                "refs_json": json.dumps([
+                    {"type": "contact", "id": "c-mom", "label": "妈妈", "uri": "auto://contacts/c-mom"}
+                ], ensure_ascii=False),
+                "status": "planned",
+            },
+        )
+        self.assertTrue(ms["ok"], ms)
+        self.assertEqual(ms["event"]["kind"], "milestone")
+        self.assertEqual(ms["event"]["origin_year"], 1968)
+        self.assertIn("c-mom", ms["event"]["refs_json"])
+
+        fb1 = self.api_post(
+            "/api/v1/events/create-hub",
+            {
+                "title": "深度编码：Calendar Cap",
+                "start": "2026-12-26 09:00",
+                "end": "2026-12-26 10:30",
+                "notes": "",
+                "all_day": False,
+                "category": "work",
+                "location": "",
+                "recurrence": "",
+                "recurrence_until": "",
+                "reminder_min": 15,
+                "kind": "focus_block",
+                "layer_id": "local",
+                "origin_year": 0,
+                "refs_json": json.dumps([
+                    {"type": "goal", "id": "g-q1", "label": "Q1发布", "uri": "auto://goals/g-q1"}
+                ], ensure_ascii=False),
+                "status": "planned",
+            },
+        )
+        self.assertTrue(fb1["ok"], fb1)
+        fb2 = self.api_post(
+            "/api/v1/events/create-hub",
+            {
+                "title": "阅读历法论文",
+                "start": "2026-12-26 14:00",
+                "end": "2026-12-26 15:00",
+                "notes": "",
+                "all_day": False,
+                "category": "focus",
+                "location": "",
+                "recurrence": "",
+                "recurrence_until": "",
+                "reminder_min": -1,
+                "kind": "focus_block",
+                "layer_id": "local",
+                "origin_year": 0,
+                "refs_json": "[]",
+                "status": "planned",
+            },
+        )
+        self.assertTrue(fb2["ok"], fb2)
+
+        # Quick status toggle with optimistic lock check
+        st_conflict = self.api_post(
+            "/api/v1/events/set-status",
+            {"id": fb1["event"]["id"], "expected_rev": fb1["rev"] - 1, "status": "done"},
+        )
+        self.assertFalse(st_conflict["ok"])
+        self.assertEqual(st_conflict["err_code"], "conflict")
+
+        st_ok = self.api_post(
+            "/api/v1/events/set-status",
+            {"id": fb1["event"]["id"], "expected_rev": fb2["rev"], "status": "done"},
+        )
+        self.assertTrue(st_ok["ok"], st_ok)
+        self.assertEqual(st_ok["event"]["status"], "done")
+
+        # Legacy update-rich must preserve v0.3.0 kind/origin_year/refs_json/status
+        leg_upd = self.api_post(
+            "/api/v1/events/update-rich",
+            {
+                "id": ms["event"]["id"],
+                "expected_rev": st_ok["rev"],
+                "title": "妈妈农历生日",
+                "start": "2026-12-26 00:00",
+                "end": "2026-12-26 23:59",
+                "notes": "已订蛋糕",
+                "all_day": True,
+                "category": "personal",
+                "location": "老家",
+                "recurrence": "lunar_yearly",
+                "recurrence_until": "",
+                "reminder_min": 1440,
+            },
+        )
+        self.assertTrue(leg_upd["ok"], leg_upd)
+        self.assertEqual(leg_upd["event"]["kind"], "milestone")
+        self.assertEqual(leg_upd["event"]["origin_year"], 1968)
+        self.assertIn("c-mom", leg_upd["event"]["refs_json"])
+
+        # 2. Entity refs query
+        by_mom = self.api_get("/api/v1/events/by-ref", {"ref_query": "c-mom"})
+        self.assertTrue(by_mom["ok"], by_mom)
+        self.assertEqual(by_mom["count"], 1)
+        self.assertEqual(by_mom["events"][0]["id"], ms["event"]["id"])
+
+        by_goal = self.api_get("/api/v1/events/by-ref", {"ref_query": "g-q1"})
+        self.assertTrue(by_goal["ok"], by_goal)
+        self.assertEqual(by_goal["count"], 1)
+        self.assertEqual(by_goal["events"][0]["id"], fb1["event"]["id"])
+
+        # 3. Time Audit aggregation
+        au = self.api_get("/api/v1/audit", {"from_date": "2026-12-01", "to_date": "2026-12-31"})
+        self.assertTrue(au["ok"], au)
+        self.assertEqual(au["milestone_count"], 1)
+        self.assertEqual(au["event_count"], 2)
+        self.assertEqual(au["focus_total"], 2)
+        self.assertEqual(au["focus_done"], 1)
+        self.assertEqual(au["work_min"], 90)
+        self.assertEqual(au["focus_min"], 60)
+        self.assertEqual(au["total_minutes"], 150)
+
+        # 4. Managed FeaturePack calendar:layer.publish + calendar:lunar + cross-principal isolation
+        policy_path = d_root / "fp-policy.json"
+        policy_path.write_text(
+            json.dumps({
+                "schema_version": 1,
+                "entries": [
+                    {
+                        "principal": "auto-contacts",
+                        "cred": "cred-contacts",
+                        "operations": ["layer_upsert", "layer_remove", "lunar", "query_range"],
+                        "scopes": ["calendar:layer.publish", "calendar:lunar", "calendar:read"],
+                    },
+                    {
+                        "principal": "auto-goals",
+                        "cred": "cred-goals",
+                        "operations": ["layer_upsert", "layer_remove"],
+                        "scopes": ["calendar:layer.publish"],
+                    },
+                ],
+            }),
+            encoding="utf-8",
+        )
+
+        # Publishing into "local" is forbidden for external apps
+        bad_local = self.api_post(
+            "/api/fp/v1/layer-upsert",
+            {
+                "cred": "cred-contacts",
+                "interface_version": "calendar.fpack/1",
+                "scope": "calendar:layer.publish",
+                "layer_id": "local",
+                "source_entity_id": "c-alice-bday",
+                "title": "Alice 生日",
+                "start": "2026-12-27 00:00",
+                "end": "2026-12-27 23:59",
+                "notes": "",
+                "all_day": True,
+                "category": "personal",
+                "location": "",
+                "recurrence": "yearly",
+                "recurrence_until": "",
+                "kind": "milestone",
+                "origin_year": 1996,
+                "refs_json": "[]",
+                "status": "planned",
+            },
+        )
+        self.assertFalse(bad_local["ok"])
+        self.assertEqual(bad_local["err_code"], "layer_forbidden")
+
+        # First publish creates event in layer:contacts
+        pub1 = self.api_post(
+            "/api/fp/v1/layer-upsert",
+            {
+                "cred": "cred-contacts",
+                "interface_version": "calendar.fpack/1",
+                "scope": "calendar:layer.publish",
+                "layer_id": "layer:contacts",
+                "source_entity_id": "c-alice-bday",
+                "title": "Alice 生日",
+                "start": "2026-12-27 00:00",
+                "end": "2026-12-27 23:59",
+                "notes": "",
+                "all_day": True,
+                "category": "personal",
+                "location": "",
+                "recurrence": "yearly",
+                "recurrence_until": "",
+                "kind": "milestone",
+                "origin_year": 1996,
+                "refs_json": json.dumps([{"type": "contact", "id": "c-alice", "label": "Alice", "uri": "auto://contacts/c-alice"}]),
+                "status": "planned",
+            },
+        )
+        self.assertTrue(pub1["ok"], pub1)
+        self.assertFalse(pub1["replayed"])
+        self.assertEqual(pub1["event"]["layer_id"], "layer:contacts")
+        self.assertEqual(pub1["event"]["source_app"], "auto-contacts")
+        ev_alice_id = pub1["event"]["id"]
+
+        # Second publish with same (layer:contacts, c-alice-bday) updates in place (zero duplicates!)
+        pub2 = self.api_post(
+            "/api/fp/v1/layer-upsert",
+            {
+                "cred": "cred-contacts",
+                "interface_version": "calendar.fpack/1",
+                "scope": "calendar:layer.publish",
+                "layer_id": "layer:contacts",
+                "source_entity_id": "c-alice-bday",
+                "title": "Alice 30岁生日",
+                "start": "2026-12-27 00:00",
+                "end": "2026-12-27 23:59",
+                "notes": "准备礼物",
+                "all_day": True,
+                "category": "personal",
+                "location": "",
+                "recurrence": "yearly",
+                "recurrence_until": "",
+                "kind": "milestone",
+                "origin_year": 1996,
+                "refs_json": json.dumps([{"type": "contact", "id": "c-alice", "label": "Alice", "uri": "auto://contacts/c-alice"}]),
+                "status": "planned",
+            },
+        )
+        self.assertTrue(pub2["ok"], pub2)
+        self.assertTrue(pub2["replayed"])
+        self.assertEqual(pub2["event"]["id"], ev_alice_id)
+        self.assertEqual(pub2["event"]["title"], "Alice 30岁生日")
+
+        # Layers list reflects both local and external layer:contacts
+        lyrs = self.api_get("/api/v1/layers", {})
+        self.assertTrue(lyrs["ok"], lyrs)
+        by_id = {l["layer_id"]: l for l in lyrs["layers"]}
+        self.assertIn("local", by_id)
+        self.assertIn("layer:contacts", by_id)
+        self.assertTrue(by_id["layer:contacts"]["readonly"])
+        self.assertEqual(by_id["layer:contacts"]["event_count"], 1)
+
+        # Cross-principal overwrite / remove MUST be rejected!
+        hijack = self.api_post(
+            "/api/fp/v1/layer-upsert",
+            {
+                "cred": "cred-goals",
+                "interface_version": "calendar.fpack/1",
+                "scope": "calendar:layer.publish",
+                "layer_id": "layer:contacts",
+                "source_entity_id": "c-alice-bday",
+                "title": "Tampered",
+                "start": "2026-12-27 00:00",
+                "end": "2026-12-27 23:59",
+                "notes": "",
+                "all_day": True,
+                "category": "work",
+                "location": "",
+                "recurrence": "",
+                "recurrence_until": "",
+                "kind": "event",
+                "origin_year": 0,
+                "refs_json": "[]",
+                "status": "planned",
+            },
+        )
+        self.assertFalse(hijack["ok"])
+        self.assertEqual(hijack["err_code"], "layer_forbidden")
+
+        hijack_rm = self.api_post(
+            "/api/fp/v1/layer-remove",
+            {
+                "cred": "cred-goals",
+                "interface_version": "calendar.fpack/1",
+                "scope": "calendar:layer.publish",
+                "layer_id": "layer:contacts",
+                "source_entity_id": "c-alice-bday",
+            },
+        )
+        self.assertFalse(hijack_rm["ok"])
+        self.assertEqual(hijack_rm["err_code"], "layer_forbidden")
+
+        # Owner removes projection cleanly + second remove is idempotent
+        rm1 = self.api_post(
+            "/api/fp/v1/layer-remove",
+            {
+                "cred": "cred-contacts",
+                "interface_version": "calendar.fpack/1",
+                "scope": "calendar:layer.publish",
+                "layer_id": "layer:contacts",
+                "source_entity_id": "c-alice-bday",
+            },
+        )
+        self.assertTrue(rm1["ok"], rm1)
+        self.assertFalse(rm1["replayed"])
+
+        rm2 = self.api_post(
+            "/api/fp/v1/layer-remove",
+            {
+                "cred": "cred-contacts",
+                "interface_version": "calendar.fpack/1",
+                "scope": "calendar:layer.publish",
+                "layer_id": "layer:contacts",
+                "source_entity_id": "c-alice-bday",
+            },
+        )
+        self.assertTrue(rm2["ok"], rm2)
+        self.assertTrue(rm2["replayed"])
+
+        # FeaturePack calendar:lunar authorized + denied check
+        fp_l_ok = self.api_post(
+            "/api/fp/v1/lunar",
+            {
+                "cred": "cred-contacts",
+                "interface_version": "calendar.fpack/1",
+                "scope": "calendar:lunar",
+                "date": "2026-12-26",
+            },
+        )
+        self.assertTrue(fp_l_ok["ok"], fp_l_ok)
+        self.assertEqual((fp_l_ok["lunar_year"], fp_l_ok["lunar_month"], fp_l_ok["lunar_day"]), (2026, 11, 18))
+
+        fp_l_deny = self.api_post(
+            "/api/fp/v1/lunar",
+            {
+                "cred": "cred-goals",
+                "interface_version": "calendar.fpack/1",
+                "scope": "calendar:lunar",
+                "date": "2026-12-26",
+            },
+        )
+        self.assertFalse(fp_l_deny["ok"])
+        self.assertEqual(fp_l_deny["err_code"], "permission_denied")
+
+        # recovery_unproven refuses layer-upsert strictly
+        (d_root / "store" / "manifest.json").unlink()
+        (d_root / "store" / "identity.json").write_text('{"schema_version":99}', encoding="utf-8")
+        unp = self.api_post(
+            "/api/fp/v1/layer-upsert",
+            {
+                "cred": "cred-contacts",
+                "interface_version": "calendar.fpack/1",
+                "scope": "calendar:layer.publish",
+                "layer_id": "layer:contacts",
+                "source_entity_id": "c-bob",
+                "title": "Bob",
+                "start": "2026-12-28 09:00",
+                "end": "2026-12-28 10:00",
+                "notes": "",
+                "all_day": False,
+                "category": "personal",
+                "location": "",
+                "recurrence": "",
+                "recurrence_until": "",
+                "kind": "event",
+                "origin_year": 0,
+                "refs_json": "[]",
+                "status": "planned",
+            },
+        )
+        self.assertFalse(unp["ok"])
+        self.assertEqual(unp["err_code"], "recovery_unproven")
+
 
 if __name__ == "__main__":
     unittest.main()

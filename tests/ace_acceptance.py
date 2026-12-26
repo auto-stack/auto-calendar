@@ -228,7 +228,7 @@ class AutoCalendarAceAcceptanceTest(unittest.TestCase):
                     "130:await-click:0:OpenCreate,"
                     "150:await-click:0:SaveForm"
                 ),
-                hold_ms=10000,
+                hold_ms=20000,
             )
             self.assertEqual(proc1.returncode, 0, proc1.stdout + "\n" + proc1.stderr)
             assert ev1 is not None

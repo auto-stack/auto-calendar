@@ -19,6 +19,13 @@ type CalEvent {
     series_start str
     series_end str
     is_occurrence bool
+    kind str
+    layer_id str
+    origin_year int
+    refs_json str
+    source_app str
+    source_entity_id str
+    status str
 }
 
 type CalPreferences {
@@ -40,6 +47,38 @@ type CalHolidaysYear {
     year int
     source str
     rules str
+}
+
+type CalLayerInfo {
+    layer_id str
+    label str
+    source_app str
+    readonly bool
+    event_count int
+}
+
+type CalLayersResult {
+    ok bool
+    err_code str
+    layers []CalLayerInfo
+}
+
+type CalTimeAudit {
+    ok bool
+    err_code str
+    from_date str
+    to_date str
+    total_minutes int
+    event_count int
+    milestone_count int
+    focus_total int
+    focus_done int
+    focus_canceled int
+    work_min int
+    meeting_min int
+    personal_min int
+    important_min int
+    focus_min int
 }
 
 type IcsResult {

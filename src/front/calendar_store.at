@@ -7,7 +7,7 @@
 //     retain all form input verbatim.
 //   - API calls stay INLINE in handlers so the Vue generator marks them async.
 
-use back.api: now, events_list, event_create, event_update, event_delete, event_create_rich, event_update_rich, events_search, prefs_get, prefs_save, prefs_save_v2, holidays_year, export_ics, import_ics, cal_wi_day, cal_wi_create, cal_wi_set_done, cal_wi_reschedule, CalEvent, CalWorkItemView
+use back.api: now, events_list, event_create, event_update, event_delete, event_create_rich, event_update_rich, event_create_hub, event_update_hub, event_set_status, events_search, events_by_ref, layers_list, time_audit, prefs_get, prefs_save, prefs_save_v2, holidays_year, export_ics, import_ics, cal_wi_day, cal_wi_create, cal_wi_set_done, cal_wi_reschedule, CalEvent, CalWorkItemView
 use workitemsfp.fp_schedule_tasks_panel: FpScheduleTaskRow
 
 fn cal_parse_digits(s str, start int, count int) int {
@@ -124,6 +124,98 @@ fn cal_add_minutes_to_dt(start_dt str, add_min int) str {
     return cal_fmt_ymd(end_ymd) + " " + cal_pad2(nhh) + ":" + cal_pad2(nmn)
 }
 
+fn cal_parse_origin_year(s str) int {
+    let t = s.trim()
+    if t.len() != 4 {
+        return 0
+    }
+    let y = cal_parse_digits(t, 0, 4)
+    if y >= 1900 && y <= 2100 {
+        return y
+    }
+    return 0
+}
+
+fn cal_refs_text_to_json(txt str) str {
+    let t = txt.trim()
+    if t == "" {
+        return "[]"
+    }
+    if t.starts_with("[") {
+        return t
+    }
+    let norm = t.replace("，", ",")
+    let parts = norm.split(",")
+    var out = "["
+    var first = true
+    var i = 0
+    while i < parts.len() {
+        let raw = parts[i].trim()
+        if raw != "" {
+            var rtype = "tag"
+            var lbl = raw
+            var uri = ""
+            if raw.starts_with("@") {
+                rtype = "contact"
+                lbl = raw.replace("@", "").trim()
+                uri = f"auto://contacts/${lbl}"
+            } else if raw.starts_with("#") {
+                rtype = "goal"
+                lbl = raw.replace("#", "").trim()
+                uri = f"auto://goals/${lbl}"
+            } else if raw.starts_with("note:") {
+                rtype = "note"
+                lbl = raw.replace("note:", "").trim()
+                uri = f"auto://notes/${lbl}"
+            }
+            let safe_lbl = lbl.replace("\"", "").replace("\\", "")
+            let safe_uri = uri.replace("\"", "").replace("\\", "")
+            if safe_lbl != "" {
+                if !first {
+                    out = out + ","
+                }
+                out = out + "{\"type\":\"" + rtype + "\",\"id\":\"" + safe_lbl + "\",\"label\":\"" + safe_lbl + "\",\"uri\":\"" + safe_uri + "\"}"
+                first = false
+            }
+        }
+        i = i + 1
+    }
+    return out + "]"
+}
+
+fn cal_refs_json_to_text(rj str) str {
+    let t = rj.trim()
+    if t == "" || t == "[]" {
+        return ""
+    }
+    // Extract concise @contact / #goal tokens from refs_json without extra JSON deps
+    var out = ""
+    let parts = t.split("\"label\":\"")
+    var i = 1
+    while i < parts.len() {
+        let seg = parts[i]
+        let qparts = seg.split("\"")
+        if qparts.len() > 0 {
+            let lbl = qparts[0]
+            let prev = parts[i - 1]
+            var prefix = ""
+            if prev.contains("\"type\":\"contact\"") {
+                prefix = "@"
+            } else if prev.contains("\"type\":\"goal\"") {
+                prefix = "#"
+            } else if prev.contains("\"type\":\"note\"") {
+                prefix = "note:"
+            }
+            if out != "" {
+                out = out + ", "
+            }
+            out = out + prefix + lbl
+        }
+        i = i + 1
+    }
+    return out
+}
+
 fn map_wi_rows(items List<CalWorkItemView>) List<FpScheduleTaskRow> {
     var out []FpScheduleTaskRow = []
     var i = 0
@@ -225,6 +317,28 @@ store CalendarStore {
         var almanac_expanded bool = false
         var holiday_override_spec str = ""
         var holiday_override_year int = 0
+
+        // ── CALENDAR-006 (v0.3.0) Time-Hub: kind/layer/origin_year/refs/status + Time Audit
+        var f_kind str = "event"
+        var f_layer_id str = "local"
+        var f_origin_year str = ""
+        var f_refs_text str = ""
+        var f_status str = "planned"
+        var show_layer_contacts bool = true
+        var show_layer_goals bool = true
+        var show_layer_other bool = true
+        var ref_filter str = ""
+        var show_audit bool = false
+        var audit_total_min int = 0
+        var audit_ev_cnt int = 0
+        var audit_ms_cnt int = 0
+        var audit_focus_total int = 0
+        var audit_focus_done int = 0
+        var audit_work_min int = 0
+        var audit_meeting_min int = 0
+        var audit_personal_min int = 0
+        var audit_important_min int = 0
+        var audit_focus_min int = 0
     }
 
     msg {
@@ -242,6 +356,14 @@ store CalendarStore {
         ToggleShowHolidaysCn,
         ToggleShowAlmanac,
         ToggleAlmanacDetail,
+        ToggleLayer(str),
+        ToggleAudit,
+        FilterByRef(str),
+        ClearRefFilter,
+        SetEventStatus(str, int, str),
+        FormKind(str),
+        FormOriginYear(str),
+        FormRefs(str),
         ToggleCategory(str),
         ShowAllCategories,
         SetSearchQuery(str),
@@ -631,6 +753,120 @@ store CalendarStore {
             .almanac_expanded = !.almanac_expanded
         }
 
+        .ToggleLayer(layer_key) -> {
+            if layer_key == "contacts" {
+                .show_layer_contacts = !.show_layer_contacts
+            } else if layer_key == "goals" {
+                .show_layer_goals = !.show_layer_goals
+            } else if layer_key == "other" {
+                .show_layer_other = !.show_layer_other
+            }
+        }
+
+        .ToggleAudit -> {
+            .show_audit = !.show_audit
+            if .show_audit && .year > 0 && .month >= 1 && .month <= 12 {
+                let first_ymd = .year * 10000 + .month * 100 + 1
+                let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+                var au = time_audit(cal_fmt_ymd(first_ymd), cal_fmt_ymd(last_ymd)).wait
+                if au.ok {
+                    .audit_total_min = au.total_minutes
+                    .audit_ev_cnt = au.event_count
+                    .audit_ms_cnt = au.milestone_count
+                    .audit_focus_total = au.focus_total
+                    .audit_focus_done = au.focus_done
+                    .audit_work_min = au.work_min
+                    .audit_meeting_min = au.meeting_min
+                    .audit_personal_min = au.personal_min
+                    .audit_important_min = au.important_min
+                    .audit_focus_min = au.focus_min
+                }
+            }
+        }
+
+        .FilterByRef(rq) -> {
+            let t = rq.trim()
+            if t == "" {
+                .ref_filter = ""
+                return
+            }
+            var sr = events_by_ref(t).wait
+            if sr.ok {
+                .ref_filter = t
+                .search_query = t
+                .search_results = sr.events
+                .search_active = true
+                .view_mode = "agenda"
+                .store_err = ""
+            } else {
+                .store_err = sr.err_code
+            }
+        }
+
+        .ClearRefFilter -> {
+            .ref_filter = ""
+            .search_query = ""
+            .search_active = false
+            .search_results = []
+        }
+
+        .SetEventStatus(id, expected_rev, st) -> {
+            var r = event_set_status(id, expected_rev, st).wait
+            .store_err = r.err_code
+            if r.err_code == "recovery_unproven" {
+                .recovery_state = "unproven"
+            }
+            if r.ok {
+                .store_rev = r.rev
+                let first_ymd = .year * 10000 + .month * 100 + 1
+                let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+                var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
+                if lst.ok {
+                    .month_events = lst.events
+                    .store_rev = lst.rev
+                }
+                var day = events_list(.selected_date, .selected_date).wait
+                if day.ok {
+                    .day_events = day.events
+                }
+                if .show_audit {
+                    var au = time_audit(cal_fmt_ymd(first_ymd), cal_fmt_ymd(last_ymd)).wait
+                    if au.ok {
+                        .audit_total_min = au.total_minutes
+                        .audit_ev_cnt = au.event_count
+                        .audit_ms_cnt = au.milestone_count
+                        .audit_focus_total = au.focus_total
+                        .audit_focus_done = au.focus_done
+                        .audit_work_min = au.work_min
+                        .audit_meeting_min = au.meeting_min
+                        .audit_personal_min = au.personal_min
+                        .audit_important_min = au.important_min
+                        .audit_focus_min = au.focus_min
+                    }
+                }
+            }
+        }
+
+        .FormKind(kd) -> {
+            .f_kind = kd
+            if kd == "milestone" {
+                .f_all_day = true
+                let parts = .f_start.split(" ")
+                if parts.len() > 0 && parts[0].len() == 10 {
+                    .f_start = parts[0] + " 00:00"
+                    .f_end = parts[0] + " 23:59"
+                }
+            }
+        }
+
+        .FormOriginYear(v) -> {
+            .f_origin_year = v
+        }
+
+        .FormRefs(v) -> {
+            .f_refs_text = v
+        }
+
         .ToggleCategory(cat) -> {
             if cat == "work" {
                 .cat_work = !.cat_work
@@ -798,6 +1034,11 @@ store CalendarStore {
             .f_recurrence = ""
             .f_recurrence_until = ""
             .f_reminder_min = -1
+            .f_kind = "event"
+            .f_layer_id = "local"
+            .f_origin_year = ""
+            .f_refs_text = ""
+            .f_status = "planned"
             .form_open = true
             .store_err = ""
         }
@@ -817,6 +1058,11 @@ store CalendarStore {
             .f_recurrence = ""
             .f_recurrence_until = ""
             .f_reminder_min = -1
+            .f_kind = "event"
+            .f_layer_id = "local"
+            .f_origin_year = ""
+            .f_refs_text = ""
+            .f_status = "planned"
             .form_open = true
             .store_err = ""
         }
@@ -835,7 +1081,12 @@ store CalendarStore {
             .f_recurrence = ""
             .f_recurrence_until = ""
             .f_reminder_min = -1
-            // Hydrate rich fields if present in current day/month cache
+            .f_kind = "event"
+            .f_layer_id = "local"
+            .f_origin_year = ""
+            .f_refs_text = ""
+            .f_status = "planned"
+            // Hydrate rich & Time-Hub fields if present in current day cache
             var i = 0
             while i < .day_events.len() {
                 if .day_events[i].id == id {
@@ -848,6 +1099,11 @@ store CalendarStore {
                     .f_recurrence = ev.recurrence
                     .f_recurrence_until = ev.recurrence_until
                     .f_reminder_min = ev.reminder_min
+                    .f_kind = ev.kind
+                    .f_layer_id = ev.layer_id
+                    .f_origin_year = if ev.origin_year > 0 { ev.origin_year.to_string() } else { "" }
+                    .f_refs_text = cal_refs_json_to_text(ev.refs_json)
+                    .f_status = ev.status
                 }
                 i = i + 1
             }
@@ -933,8 +1189,10 @@ store CalendarStore {
         }
 
         .SaveForm -> {
+            let oy = cal_parse_origin_year(.f_origin_year)
+            let rj = cal_refs_text_to_json(.f_refs_text)
             if .form_mode == "edit" {
-                var r = event_update_rich(.form_id, .form_rev, .f_title, .f_start, .f_end, .f_notes, .f_all_day, .f_category, .f_location, .f_recurrence, .f_recurrence_until, .f_reminder_min).wait
+                var r = event_update_hub(.form_id, .form_rev, .f_title, .f_start, .f_end, .f_notes, .f_all_day, .f_category, .f_location, .f_recurrence, .f_recurrence_until, .f_reminder_min, .f_kind, .f_layer_id, oy, rj, .f_status).wait
                 .store_err = r.err_code
                 if r.err_code == "recovery_unproven" {
                     .recovery_state = "unproven"
@@ -944,7 +1202,7 @@ store CalendarStore {
                     .form_open = false
                 }
             } else {
-                var r = event_create_rich(.f_title, .f_start, .f_end, .f_notes, .f_all_day, .f_category, .f_location, .f_recurrence, .f_recurrence_until, .f_reminder_min).wait
+                var r = event_create_hub(.f_title, .f_start, .f_end, .f_notes, .f_all_day, .f_category, .f_location, .f_recurrence, .f_recurrence_until, .f_reminder_min, .f_kind, .f_layer_id, oy, rj, .f_status).wait
                 .store_err = r.err_code
                 if r.err_code == "recovery_unproven" {
                     .recovery_state = "unproven"

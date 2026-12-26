@@ -25,6 +25,9 @@ use auto.json
 use api: CalEvent
 use api: CalLunarInfo
 use api: CalHolidaysYear
+use api: CalLayerInfo
+use api: CalLayersResult
+use api: CalTimeAudit
 use api: EventResult
 use api: EventsList
 use api: NowInfo
@@ -217,7 +220,14 @@ fn empty_event() CalEvent {
         reminder_min: -1,
         series_start: "",
         series_end: "",
-        is_occurrence: false
+        is_occurrence: false,
+        kind: "event",
+        layer_id: "local",
+        origin_year: 0,
+        refs_json: "[]",
+        source_app: "016-calendar",
+        source_entity_id: "",
+        status: "planned",
     }
     return r
 }
@@ -245,6 +255,32 @@ fn cal_event_of(doc str) CalEvent {
     if rem_enc != "null" && rem_enc != "" {
         rem = json.as_int(json.get(it, "reminder_min"))
     }
+    var kd str = json.as_string(json.get(it, "kind"))
+    if !repository.valid_event_kind(kd) {
+        kd = "event"
+    }
+    var lid str = json.as_string(json.get(it, "layer_id"))
+    if !repository.valid_layer_id(lid) {
+        lid = "local"
+    }
+    var oy_enc str = json.encode(json.get(it, "origin_year"))
+    var oy int = 0
+    if oy_enc != "null" && oy_enc != "" {
+        oy = json.as_int(json.get(it, "origin_year"))
+    }
+    var rj str = json.as_string(json.get(it, "refs_json"))
+    if rj == "" {
+        rj = "[]"
+    }
+    var sapp str = json.as_string(json.get(it, "source_app"))
+    if sapp == "" {
+        sapp = "016-calendar"
+    }
+    var seid str = json.as_string(json.get(it, "source_entity_id"))
+    var st str = json.as_string(json.get(it, "status"))
+    if !repository.valid_event_status(st) {
+        st = "planned"
+    }
     var r CalEvent = CalEvent {
         id: json.as_string(json.get(it, "id")),
         title: json.as_string(json.get(it, "title")),
@@ -263,7 +299,14 @@ fn cal_event_of(doc str) CalEvent {
         reminder_min: rem,
         series_start: ev_start,
         series_end: ev_end,
-        is_occurrence: false
+        is_occurrence: false,
+        kind: kd,
+        layer_id: lid,
+        origin_year: oy,
+        refs_json: rj,
+        source_app: sapp,
+        source_entity_id: seid,
+        status: st,
     }
     return r
 }
@@ -298,9 +341,19 @@ pub fn event_create(title str, start str, end str, notes str) EventResult {
 }
 
 /// POST /api/v1/events/create-rich — create an event with rich daily-use fields.
+pub fn event_create_rich(title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int) EventResult {
+    return event_create_hub_internal(title, start, end, notes, all_day, category, location, recurrence, recurrence_until, reminder_min, "event", "local", 0, "[]", "016-calendar", "", "planned")
+}
+
+/// POST /api/v1/events/create-hub — CALENDAR-006 full Time-Hub event creation.
+pub fn event_create_hub(title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, status str) EventResult {
+    return event_create_hub_internal(title, start, end, notes, all_day, category, location, recurrence, recurrence_until, reminder_min, kind, layer_id, origin_year, refs_json, "016-calendar", "", status)
+}
+
+/// Internal Time-Hub event creation with explicit source_app & source_entity_id.
 /// Commit order (recovery-decision §4.2): ① event file → ② identity
 /// watermark (credential commit point) → ③ manifest (visibility).
-pub fn event_create_rich(title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int) EventResult {
+fn event_create_hub_internal(title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, source_app str, source_entity_id str, status str) EventResult {
     var state str = recover_state()
     if state == "unproven" {
         return event_err("recovery_unproven", 0)
@@ -352,11 +405,43 @@ pub fn event_create_rich(title str, start str, end str, notes str, all_day bool,
     if !repository.valid_reminder(rem) {
         return event_err("invalid_reminder", rev_old)
     }
+    var kd str = kind
+    if kd == "" {
+        kd = "event"
+    }
+    if !repository.valid_event_kind(kd) {
+        return event_err("invalid_kind", rev_old)
+    }
+    var lid str = layer_id
+    if lid == "" {
+        lid = "local"
+    }
+    if !repository.valid_layer_id(lid) {
+        return event_err("invalid_layer", rev_old)
+    }
+    var st str = status
+    if st == "" {
+        st = "planned"
+    }
+    if !repository.valid_event_status(st) {
+        return event_err("invalid_status", rev_old)
+    }
+    if !repository.valid_refs_json(refs_json) {
+        return event_err("invalid_refs", rev_old)
+    }
+    var sapp str = source_app
+    if sapp == "" {
+        sapp = "016-calendar"
+    }
+    var oy int = origin_year
+    if oy < 0 || oy > 2100 {
+        oy = 0
+    }
     var seq int = repository.manifest_next_seq(man)
     var id str = "ev-" + json.encode(seq)
     var rev_new int = rev_old + 1
     var clock = now()
-    var doc str = repository.event_doc_rich_json(id, title, start, end, notes, clock.offset_min, clock.epoch_ms, all_day, cat, location, recurrence, recurrence_until, rem)
+    var doc str = repository.event_doc_hub_json(id, title, start, end, notes, clock.offset_min, clock.epoch_ms, all_day, cat, location, recurrence, recurrence_until, rem, kd, lid, oy, refs_json, sapp, source_entity_id, st)
     var wrote bool = repository.event_write(id, rev_new, doc)
     if !wrote {
         return event_err("storage_unwritable", rev_old)
@@ -474,7 +559,7 @@ pub fn event_update_rich(id str, expected_rev int, title str, start str, end str
     }
     var old = cal_event_of(doc_old)
     var rev_new int = rev_old + 1
-    var doc str = repository.event_doc_rich_json(id, title, start, end, notes, old.created_offset_min, old.created_epoch_ms, all_day, cat, location, recurrence, recurrence_until, reminder_min)
+    var doc str = repository.event_doc_hub_json(id, title, start, end, notes, old.created_offset_min, old.created_epoch_ms, all_day, cat, location, recurrence, recurrence_until, reminder_min, old.kind, old.layer_id, old.origin_year, old.refs_json, old.source_app, old.source_entity_id, old.status)
     var wrote bool = repository.event_write(id, rev_new, doc)
     if !wrote {
         return event_err("storage_unwritable", rev_old)
@@ -496,6 +581,156 @@ pub fn event_update_rich(id str, expected_rev int, title str, start str, end str
         return event_err("storage_unwritable", rev_old)
     }
     return ok_result(rev_new, doc)
+}
+
+/// POST /api/v1/events/update-hub — CALENDAR-006 full Time-Hub update with expected_rev.
+pub fn event_update_hub(id str, expected_rev int, title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, status str) EventResult {
+    var state str = recover_state()
+    if state == "unproven" {
+        return event_err("recovery_unproven", 0)
+    }
+    var man str = repository.manifest_load()
+    if state == "" || man == "" {
+        return event_err("storage_unwritable", 0)
+    }
+    var rev_old int = repository.manifest_rev(man)
+    if expected_rev != rev_old {
+        return event_err("conflict", rev_old)
+    }
+    if !title_ok(title) {
+        return event_err("invalid_title", rev_old)
+    }
+    if !notes_ok(notes) {
+        return event_err("invalid_notes", rev_old)
+    }
+    if !location_ok(location) {
+        return event_err("invalid_location", rev_old)
+    }
+    if !repository.is_valid_datetime(start) {
+        return event_err("invalid_start", rev_old)
+    }
+    if !repository.is_valid_datetime(end) {
+        return event_err("invalid_end", rev_old)
+    }
+    if !repository.valid_range(start, end) {
+        return event_err("inverted_range", rev_old)
+    }
+    var cat str = category
+    if cat == "" {
+        cat = "work"
+    }
+    if !repository.valid_category(cat) {
+        return event_err("invalid_category", rev_old)
+    }
+    if !repository.valid_recurrence(recurrence) {
+        return event_err("invalid_recurrence", rev_old)
+    }
+    if recurrence_until != "" {
+        if !repository.is_valid_date(recurrence_until) {
+            return event_err("invalid_recurrence_until", rev_old)
+        }
+        var symd_u int = repository.date_ymd_at(start, 0)
+        var uymd int = repository.date_ymd_at(recurrence_until, 0)
+        if uymd < symd_u {
+            return event_err("invalid_recurrence_until", rev_old)
+        }
+    }
+    if !repository.valid_reminder(reminder_min) {
+        return event_err("invalid_reminder", rev_old)
+    }
+    var kd str = kind
+    if kd == "" {
+        kd = "event"
+    }
+    if !repository.valid_event_kind(kd) {
+        return event_err("invalid_kind", rev_old)
+    }
+    var lid str = layer_id
+    if lid == "" {
+        lid = "local"
+    }
+    if !repository.valid_layer_id(lid) {
+        return event_err("invalid_layer", rev_old)
+    }
+    var st str = status
+    if st == "" {
+        st = "planned"
+    }
+    if !repository.valid_event_status(st) {
+        return event_err("invalid_status", rev_old)
+    }
+    if !repository.valid_refs_json(refs_json) {
+        return event_err("invalid_refs", rev_old)
+    }
+    var oy int = origin_year
+    if oy < 0 || oy > 2100 {
+        oy = 0
+    }
+    var entries str = repository.manifest_entries(man)
+    var k int = find_entry(entries, id)
+    if k < 0 {
+        return event_err("not_found", rev_old)
+    }
+    var ef_old str = repository.entry_file(entries, k)
+    var doc_old str = repository.event_read(ef_old)
+    if doc_old == "" {
+        return event_err("not_found", rev_old)
+    }
+    var old = cal_event_of(doc_old)
+    var rev_new int = rev_old + 1
+    var doc str = repository.event_doc_hub_json(id, title, start, end, notes, old.created_offset_min, old.created_epoch_ms, all_day, cat, location, recurrence, recurrence_until, reminder_min, kd, lid, oy, refs_json, old.source_app, old.source_entity_id, st)
+    var wrote bool = repository.event_write(id, rev_new, doc)
+    if !wrote {
+        return event_err("storage_unwritable", rev_old)
+    }
+    var ident str = repository.identity_load()
+    var gen str = repository.identity_generation(ident)
+    var tombs str = repository.identity_tombstones(ident)
+    var seq_hi_u int = repository.identity_seq_high(ident)
+    var cred bool = repository.identity_store(gen, rev_new, seq_hi_u, tombs)
+    if !cred {
+        return event_err("storage_unwritable", rev_old)
+    }
+    var efn str = repository.event_file_name(id, rev_new)
+    var ej str = repository.entry_json(id, efn, rev_new)
+    var entries_new str = repository.array_with(entries, k, ej)
+    var next_seq_u int = repository.manifest_next_seq(man)
+    var stored bool = repository.manifest_store(rev_new, next_seq_u, entries_new)
+    if !stored {
+        return event_err("storage_unwritable", rev_old)
+    }
+    return ok_result(rev_new, doc)
+}
+
+/// POST /api/v1/events/set-status — quick planned/done/canceled toggle.
+pub fn event_set_status(id str, expected_rev int, status str) EventResult {
+    if !repository.valid_event_status(status) {
+        return event_err("invalid_status", expected_rev)
+    }
+    var state str = recover_state()
+    if state == "unproven" {
+        return event_err("recovery_unproven", 0)
+    }
+    var man str = repository.manifest_load()
+    if state == "" || man == "" {
+        return event_err("storage_unwritable", 0)
+    }
+    var rev_old int = repository.manifest_rev(man)
+    if expected_rev != rev_old {
+        return event_err("conflict", rev_old)
+    }
+    var entries str = repository.manifest_entries(man)
+    var k int = find_entry(entries, id)
+    if k < 0 {
+        return event_err("not_found", rev_old)
+    }
+    var ef_old str = repository.entry_file(entries, k)
+    var doc_old str = repository.event_read(ef_old)
+    if doc_old == "" {
+        return event_err("not_found", rev_old)
+    }
+    var old = cal_event_of(doc_old)
+    return event_update_hub(id, expected_rev, old.title, old.start, old.end, old.notes, old.all_day, old.category, old.location, old.recurrence, old.recurrence_until, old.reminder_min, old.kind, old.layer_id, old.origin_year, old.refs_json, status)
 }
 
 /// POST /api/v1/events/delete — deletion intent is tombstoned in the
@@ -571,7 +806,14 @@ fn make_occurrence(ev CalEvent, occ_start_ymd int, occ_end_ymd int, st_time str,
         reminder_min: ev.reminder_min,
         series_start: ev.start,
         series_end: ev.end,
-        is_occurrence: is_occ
+        is_occurrence: is_occ,
+        kind: ev.kind,
+        layer_id: ev.layer_id,
+        origin_year: ev.origin_year,
+        refs_json: ev.refs_json,
+        source_app: ev.source_app,
+        source_entity_id: ev.source_entity_id,
+        status: ev.status,
     }
     return r
 }
@@ -1509,4 +1751,358 @@ pub fn holidays_year(year int) CalHolidaysYear {
         rules: repository.holidays_builtin_spec(year),
     }
     return r_bi
+}
+
+// ═══════════════════════════════════════════════════════════
+// CALENDAR-006 (v0.3.0): Refs query, Layers, Time Audit &
+// Managed FeaturePack layer.publish / lunar Cap
+// ═══════════════════════════════════════════════════════════
+
+pub fn events_by_ref(ref_query str) EventsList {
+    var q str = ref_query.trim().lower()
+    var all = events_search("", "")
+    if !all.ok {
+        return all
+    }
+    var out List<CalEvent> = List<CalEvent>.new([])
+    var i int = 0
+    while i < all.events.len() {
+        var ev = all.events[i]
+        if q == "" || ev.refs_json.lower().contains(q) {
+            out.push(ev)
+        }
+        i = i + 1
+    }
+    var r EventsList = EventsList { ok: true, err_code: "", rev: all.rev, count: out.len(), corrupt_count: all.corrupt_count, recovery_state: all.recovery_state, generation: all.generation, events: out }
+    return r
+}
+
+fn layer_display_label(lid str) str {
+    if lid == "local" {
+        return "本地日历"
+    }
+    if lid == "layer:contacts" {
+        return "联系人纪念日"
+    }
+    if lid == "layer:goals" {
+        return "个人规划与目标"
+    }
+    if lid == "layer:work-items" {
+        return "AutoTodo 行动项"
+    }
+    if lid == "layer:notes" {
+        return "AutoNotes 笔记"
+    }
+    return lid
+}
+
+pub fn layers_list() CalLayersResult {
+    var empty List<CalLayerInfo> = List<CalLayerInfo>.new([])
+    var all = events_search("", "")
+    if !all.ok {
+        var err1 CalLayersResult = CalLayersResult { ok: false, err_code: all.err_code, layers: empty }
+        return err1
+    }
+    var ids List<str> = List<str>.new(["local"])
+    var apps List<str> = List<str>.new(["016-calendar"])
+    var counts List<int> = List<int>.new([0])
+    var i int = 0
+    while i < all.events.len() {
+        var ev = all.events[i]
+        var lid str = ev.layer_id
+        if lid == "" {
+            lid = "local"
+        }
+        var found int = -1
+        var j int = 0
+        while j < ids.len() {
+            if ids[j] == lid {
+                found = j
+                break
+            }
+            j = j + 1
+        }
+        if found >= 0 {
+            counts[found] = counts[found] + 1
+        } else {
+            ids.push(lid)
+            apps.push(ev.source_app)
+            counts.push(1)
+        }
+        i = i + 1
+    }
+    var out List<CalLayerInfo> = List<CalLayerInfo>.new([])
+    var k int = 0
+    while k < ids.len() {
+        var id_k str = ids[k]
+        var ro bool = id_k != "local"
+        out.push(CalLayerInfo {
+            layer_id: id_k,
+            label: layer_display_label(id_k),
+            source_app: apps[k],
+            readonly: ro,
+            event_count: counts[k],
+        })
+        k = k + 1
+    }
+    var r CalLayersResult = CalLayersResult { ok: true, err_code: "", layers: out }
+    return r
+}
+
+pub fn time_audit(from_date str, to_date str) CalTimeAudit {
+    var lst = events_list(from_date, to_date)
+    if !lst.ok {
+        var err1 CalTimeAudit = CalTimeAudit {
+            ok: false, err_code: lst.err_code, from_date: from_date, to_date: to_date,
+            total_minutes: 0, event_count: 0, milestone_count: 0,
+            focus_total: 0, focus_done: 0, focus_canceled: 0,
+            work_min: 0, meeting_min: 0, personal_min: 0, important_min: 0, focus_min: 0,
+        }
+        return err1
+    }
+    var total_min int = 0
+    var ev_cnt int = 0
+    var ms_cnt int = 0
+    var f_tot int = 0
+    var f_done int = 0
+    var f_canc int = 0
+    var w_min int = 0
+    var m_min int = 0
+    var p_min int = 0
+    var i_min int = 0
+    var fc_min int = 0
+    var i int = 0
+    while i < lst.events.len() {
+        var ev = lst.events[i]
+        if ev.kind == "milestone" {
+            ms_cnt = ms_cnt + 1
+        } else {
+            ev_cnt = ev_cnt + 1
+            if ev.kind == "focus_block" {
+                f_tot = f_tot + 1
+                if ev.status == "done" {
+                    f_done = f_done + 1
+                } else if ev.status == "canceled" {
+                    f_canc = f_canc + 1
+                }
+            }
+            if ev.status != "canceled" {
+                var mins int = repository.event_duration_min(ev.all_day, ev.start, ev.end)
+                total_min = total_min + mins
+                if ev.category == "meeting" {
+                    m_min = m_min + mins
+                } else if ev.category == "personal" {
+                    p_min = p_min + mins
+                } else if ev.category == "important" {
+                    i_min = i_min + mins
+                } else if ev.category == "focus" {
+                    fc_min = fc_min + mins
+                } else {
+                    w_min = w_min + mins
+                }
+            }
+        }
+        i = i + 1
+    }
+    var r CalTimeAudit = CalTimeAudit {
+        ok: true,
+        err_code: "",
+        from_date: from_date,
+        to_date: to_date,
+        total_minutes: total_min,
+        event_count: ev_cnt,
+        milestone_count: ms_cnt,
+        focus_total: f_tot,
+        focus_done: f_done,
+        focus_canceled: f_canc,
+        work_min: w_min,
+        meeting_min: m_min,
+        personal_min: p_min,
+        important_min: i_min,
+        focus_min: fc_min,
+    }
+    return r
+}
+
+fn find_layer_entity(layer_id str, source_entity_id str) CalEvent {
+    var all = events_search("", "")
+    if !all.ok {
+        return empty_event()
+    }
+    var i int = 0
+    while i < all.events.len() {
+        var ev = all.events[i]
+        if ev.layer_id == layer_id && ev.source_entity_id == source_entity_id {
+            return ev
+        }
+        i = i + 1
+    }
+    return empty_event()
+}
+
+pub fn fp_layer_upsert(cred str, interface_version str, scope str, layer_id str, source_entity_id str, title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, kind str, origin_year int, refs_json str, status str) CalFpResult {
+    var auth_js str = repository.fp_authorize(cred, interface_version, "layer_upsert", scope, true)
+    var av = json.parse(auth_js)
+    if json.encode(json.get(av, "ok")) != "true" {
+        return fp_err_result(json.as_string(json.get(av, "err_code")), json.as_string(json.get(av, "err_detail")))
+    }
+    if scope != "calendar:layer.publish" {
+        return fp_err_result("permission_denied", "scope calendar:layer.publish required")
+    }
+    var principal str = json.as_string(json.get(av, "principal"))
+    if !layer_id.starts_with("layer:") || !repository.valid_layer_id(layer_id) {
+        return fp_err_result("layer_forbidden", "external publish must target a layer:* namespace")
+    }
+    if source_entity_id.trim() == "" {
+        return fp_err_result("invalid_request", "source_entity_id is required for idempotent layer upsert")
+    }
+    var state str = recover_state()
+    if state == "unproven" {
+        return fp_err_result("recovery_unproven", "calendar store is in read-only unproven recovery state")
+    }
+    var man str = repository.manifest_load()
+    if state == "" || man == "" {
+        return fp_err_result("storage_unwritable", "calendar store unavailable")
+    }
+    var rev_now int = repository.manifest_rev(man)
+    var existing = find_layer_entity(layer_id, source_entity_id)
+    var empty_evs List<CalEvent> = List<CalEvent>.new([])
+    if existing.id != "" {
+        if existing.source_app != principal {
+            return fp_err_result("layer_forbidden", "cannot modify projection owned by another principal")
+        }
+        var ur = event_update_hub(existing.id, rev_now, title, start, end, notes, all_day, category, location, recurrence, recurrence_until, -1, kind, layer_id, origin_year, refs_json, status)
+        if !ur.ok {
+            return fp_err_result(ur.err_code, "layer upsert update failed")
+        }
+        var u_ev_id str = "" + existing.id
+        var rc_u CalFpReceipt = CalFpReceipt {
+            status: "committed",
+            operation_id: layer_id + ":" + source_entity_id,
+            principal: principal,
+            op_kind: "layer_upsert",
+            event_id: u_ev_id,
+            rev: ur.rev,
+            scope: scope,
+        }
+        var res_u CalFpResult = CalFpResult {
+            ok: true,
+            err_code: "",
+            err_detail: "",
+            replayed: true,
+            rev: ur.rev,
+            event: ur.event,
+            events: empty_evs,
+            receipt: rc_u,
+        }
+        return res_u
+    }
+    var cr = event_create_hub_internal(title, start, end, notes, all_day, category, location, recurrence, recurrence_until, -1, kind, layer_id, origin_year, refs_json, principal, source_entity_id, status)
+    if !cr.ok {
+        return fp_err_result(cr.err_code, "layer upsert create failed")
+    }
+    var c_ev_id str = "" + find_layer_entity(layer_id, source_entity_id).id
+    var rc_c CalFpReceipt = CalFpReceipt {
+        status: "committed",
+        operation_id: layer_id + ":" + source_entity_id,
+        principal: principal,
+        op_kind: "layer_upsert",
+        event_id: c_ev_id,
+        rev: cr.rev,
+        scope: scope,
+    }
+    var res_c CalFpResult = CalFpResult {
+        ok: true,
+        err_code: "",
+        err_detail: "",
+        replayed: false,
+        rev: cr.rev,
+        event: cr.event,
+        events: empty_evs,
+        receipt: rc_c,
+    }
+    return res_c
+}
+
+pub fn fp_layer_remove(cred str, interface_version str, scope str, layer_id str, source_entity_id str) CalFpResult {
+    var auth_js str = repository.fp_authorize(cred, interface_version, "layer_remove", scope, true)
+    var av = json.parse(auth_js)
+    if json.encode(json.get(av, "ok")) != "true" {
+        return fp_err_result(json.as_string(json.get(av, "err_code")), json.as_string(json.get(av, "err_detail")))
+    }
+    if scope != "calendar:layer.publish" {
+        return fp_err_result("permission_denied", "scope calendar:layer.publish required")
+    }
+    var principal str = json.as_string(json.get(av, "principal"))
+    if !layer_id.starts_with("layer:") || !repository.valid_layer_id(layer_id) {
+        return fp_err_result("layer_forbidden", "external remove must target a layer:* namespace")
+    }
+    if source_entity_id.trim() == "" {
+        return fp_err_result("invalid_request", "source_entity_id is required")
+    }
+    var state str = recover_state()
+    if state == "unproven" {
+        return fp_err_result("recovery_unproven", "calendar store is in read-only unproven recovery state")
+    }
+    var man str = repository.manifest_load()
+    if state == "" || man == "" {
+        return fp_err_result("storage_unwritable", "calendar store unavailable")
+    }
+    var rev_now int = repository.manifest_rev(man)
+    var empty_evs List<CalEvent> = List<CalEvent>.new([])
+    var existing = find_layer_entity(layer_id, source_entity_id)
+    if existing.id == "" {
+        var rc_none CalFpReceipt = CalFpReceipt {
+            status: "already_absent",
+            operation_id: layer_id + ":" + source_entity_id,
+            principal: principal,
+            op_kind: "layer_remove",
+            event_id: "",
+            rev: rev_now,
+            scope: scope,
+        }
+        var r_none CalFpResult = CalFpResult {
+            ok: true, err_code: "", err_detail: "", replayed: true, rev: rev_now,
+            event: empty_event(), events: empty_evs, receipt: rc_none,
+        }
+        return r_none
+    }
+    if existing.source_app != principal {
+        return fp_err_result("layer_forbidden", "cannot remove projection owned by another principal")
+    }
+    var dr = event_delete(existing.id, rev_now)
+    if !dr.ok {
+        return fp_err_result(dr.err_code, "layer remove failed")
+    }
+    var rc_d CalFpReceipt = CalFpReceipt {
+        status: "removed",
+        operation_id: layer_id + ":" + source_entity_id,
+        principal: principal,
+        op_kind: "layer_remove",
+        event_id: existing.id,
+        rev: dr.rev,
+        scope: scope,
+    }
+    var r_d CalFpResult = CalFpResult {
+        ok: true, err_code: "", err_detail: "", replayed: false, rev: dr.rev,
+        event: empty_event(), events: empty_evs, receipt: rc_d,
+    }
+    return r_d
+}
+
+pub fn fp_lunar(cred str, interface_version str, scope str, date str) CalLunarInfo {
+    var auth_js str = repository.fp_authorize(cred, interface_version, "lunar", scope, true)
+    var av = json.parse(auth_js)
+    if json.encode(json.get(av, "ok")) != "true" {
+        var denied CalLunarInfo = CalLunarInfo {
+            ok: false, err_code: json.as_string(json.get(av, "err_code")), date: date,
+            lunar_year: 0, lunar_month: 0, lunar_day: 0, is_leap_month: false,
+            lunar_month_zh: "", lunar_day_zh: "", lunar_full: "",
+            solar_term: "", holiday_kind: "",
+            gz_line: "", nayin: "", jianchu: "", huangdao: "", is_huangdao: false,
+            yi: "", ji: "", chongsha: "", jishen: "", pengzu: "", shichen: "",
+        }
+        return denied
+    }
+    return lunar_day_info(date)
 }

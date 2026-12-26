@@ -348,9 +348,18 @@ pub fn event_doc_json(id str, title str, start str, end str, notes str, off_min 
 
 /// Extended event document (CALENDAR-004, backward-compatible with v1/v2).
 pub fn event_doc_rich_json(id str, title str, start str, end str, notes str, off_min int, epoch_ms str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int) str {
+    return event_doc_hub_json(id, title, start, end, notes, off_min, epoch_ms, all_day, category, location, recurrence, recurrence_until, reminder_min, "event", "local", 0, "[]", "016-calendar", "", "planned")
+}
+
+/// Time-Hub event document (CALENDAR-006 v0.3.0, backward-compatible on schema_version 1).
+pub fn event_doc_hub_json(id str, title str, start str, end str, notes str, off_min int, epoch_ms str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, source_app str, source_entity_id str, status str) str {
     var ad_s str = "false"
     if all_day {
         ad_s = "true"
+    }
+    var rj str = refs_json.trim()
+    if rj == "" {
+        rj = "[]"
     }
     var s str = "{\"schema_version\":1,\"id\":"
     s = s + enc(id)
@@ -378,6 +387,20 @@ pub fn event_doc_rich_json(id str, title str, start str, end str, notes str, off
     s = s + enc(recurrence_until)
     s = s + ",\"reminder_min\":"
     s = s + num(reminder_min)
+    s = s + ",\"kind\":"
+    s = s + enc(kind)
+    s = s + ",\"layer_id\":"
+    s = s + enc(layer_id)
+    s = s + ",\"origin_year\":"
+    s = s + num(origin_year)
+    s = s + ",\"refs_json\":"
+    s = s + enc(rj)
+    s = s + ",\"source_app\":"
+    s = s + enc(source_app)
+    s = s + ",\"source_entity_id\":"
+    s = s + enc(source_entity_id)
+    s = s + ",\"status\":"
+    s = s + enc(status)
     s = s + "}"
     return s
 }
@@ -405,6 +428,53 @@ pub fn valid_week_start(w str) bool {
 
 pub fn valid_view_mode(v str) bool {
     return v == "month" || v == "week" || v == "day" || v == "agenda"
+}
+
+pub fn valid_event_kind(k str) bool {
+    return k == "event" || k == "milestone" || k == "focus_block"
+}
+
+pub fn valid_event_status(st str) bool {
+    return st == "planned" || st == "done" || st == "canceled"
+}
+
+pub fn valid_layer_id(lid str) bool {
+    if lid == "local" {
+        return true
+    }
+    return lid.starts_with("layer:") && lid.len() > 6 && lid.len() <= 64
+}
+
+pub fn valid_refs_json(rj str) bool {
+    var t str = rj.trim()
+    if t == "" || t == "[]" {
+        return true
+    }
+    if t.len() > 2000 {
+        return false
+    }
+    return json_ok(t) && t.starts_with("[")
+}
+
+pub fn event_duration_min(all_day bool, start str, end str) int {
+    if all_day {
+        return 0
+    }
+    if !is_valid_datetime(start) || !is_valid_datetime(end) {
+        return 0
+    }
+    var symd int = date_ymd_at(start, 0)
+    var eymd int = date_ymd_at(end, 0)
+    var dd int = days_diff_ymd(symd, eymd)
+    var sh int = int_at(start, 11, 2)
+    var sm int = int_at(start, 14, 2)
+    var eh int = int_at(end, 11, 2)
+    var em int = int_at(end, 14, 2)
+    var total int = dd * 1440 + (eh * 60 + em) - (sh * 60 + sm)
+    if total < 0 {
+        return 0
+    }
+    return total
 }
 
 fn pad2(n int) str {

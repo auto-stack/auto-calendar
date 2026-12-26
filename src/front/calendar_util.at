@@ -262,6 +262,123 @@ pub fn cat_enabled(cat_s str, cw bool, cm bool, cp bool, ci bool, cf bool) bool 
     return cw
 }
 
+pub fn layer_enabled(lid str, lc bool, lg bool, lo bool) bool {
+    if lid == "" || lid == "local" {
+        return true
+    }
+    if lid == "layer:contacts" {
+        return lc
+    }
+    if lid == "layer:goals" {
+        return lg
+    }
+    return lo
+}
+
+pub fn has_external_layers(evs List<CalEvent>) bool {
+    var i = 0
+    while i < evs.len() {
+        let lid = evs[i].layer_id
+        if lid != "" && lid != "local" {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+pub fn fmt_hours_min(mins int) str {
+    if mins <= 0 {
+        return "0m"
+    }
+    let h = idiv_floor(mins, 60)
+    let m = mins % 60
+    if h == 0 {
+        return f"${m}m"
+    }
+    if m == 0 {
+        return f"${h}h"
+    }
+    return f"${h}h ${m}m"
+}
+
+fn event_countdown_label(kd str, oy int, start_ymd int, today_ymd int) str {
+    var parts = ""
+    if oy > 0 && start_ymd > 0 {
+        let ev_y = idiv_floor(start_ymd, 10000)
+        let anniv = ev_y - oy
+        if anniv > 0 {
+            parts = f"第 ${anniv} 周年"
+        }
+    }
+    if kd == "milestone" && start_ymd > 0 && today_ymd > 0 {
+        let s1 = ymd_to_serial(idiv_floor(start_ymd, 10000), idiv_floor(start_ymd % 10000, 100), start_ymd % 100)
+        let s0 = ymd_to_serial(idiv_floor(today_ymd, 10000), idiv_floor(today_ymd % 10000, 100), today_ymd % 100)
+        let diff = s1 - s0
+        var cd = "就是今天"
+        if diff > 0 {
+            cd = f"还有 ${diff} 天"
+        } else if diff < 0 {
+            let past = 0 - diff
+            cd = f"已过 ${past} 天"
+        }
+        if parts != "" {
+            parts = f"${parts} · ${cd}"
+        } else {
+            parts = cd
+        }
+    }
+    return parts
+}
+
+fn extract_refs_badge(rj str) str {
+    let t = rj.trim()
+    if t == "" || t == "[]" {
+        return ""
+    }
+    var out = ""
+    let parts = t.split("\"label\":\"")
+    var i = 1
+    while i < parts.len() {
+        let seg = parts[i]
+        let qparts = seg.split("\"")
+        if qparts.len() > 0 {
+            let lbl = qparts[0]
+            let prev = parts[i - 1]
+            var pfx = ""
+            if prev.contains("\"type\":\"contact\"") {
+                pfx = "@"
+            } else if prev.contains("\"type\":\"goal\"") {
+                pfx = "#"
+            } else if prev.contains("\"type\":\"note\"") {
+                pfx = "📝"
+            }
+            if out != "" {
+                out = out + " · "
+            }
+            out = out + pfx + lbl
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn extract_first_ref_query(rj str) str {
+    let t = rj.trim()
+    if t == "" || t == "[]" {
+        return ""
+    }
+    let parts = t.split("\"label\":\"")
+    if parts.len() < 2 {
+        return ""
+    }
+    let qparts = parts[1].split("\"")
+    if qparts.len() > 0 {
+        return qparts[0]
+    }
+    return ""
+}
+
 pub fn time_of_dt(dt_s str) str {
     let parts = dt_s.split(" ")
     if parts.len() >= 2 {
@@ -304,7 +421,7 @@ pub fn event_range_label(ev_all_day bool, ev_start str, ev_end str, ev_symd int,
 }
 
 /// Build the 42-cell grid for MiniCalendarWidget (calendarfp 0.1.0).
-pub fn build_mini_grid(yy int, mm int, today_str str, sel_str str, ws str, evs List<CalEvent>, cw bool, cm bool, cp bool, ci bool, cf bool) {
+pub fn build_mini_grid(yy int, mm int, today_str str, sel_str str, ws str, evs List<CalEvent>, cw bool, cm bool, cp bool, ci bool, cf bool, lc bool, lg bool, lo bool) {
     var cells = []
     if yy > 0 && mm >= 1 && mm <= 12 {
         let first_wd = weekday_of(yy, mm, 1)
@@ -326,7 +443,7 @@ pub fn build_mini_grid(yy int, mm int, today_str str, sel_str str, ws str, evs L
             var k = 0
             while k < evs.len() {
                 let e = evs[k]
-                if e.start_ymd <= ymd && e.end_ymd >= ymd && cat_enabled(e.category, cw, cm, cp, ci, cf) {
+                if e.start_ymd <= ymd && e.end_ymd >= ymd && cat_enabled(e.category, cw, cm, cp, ci, cf) && layer_enabled(e.layer_id, lc, lg, lo) {
                     cnt = cnt + 1
                 }
                 k = k + 1
@@ -404,7 +521,7 @@ pub fn build_mini_grid(yy int, mm int, today_str str, sel_str str, ws str, evs L
 /// Build the 42-cell rich desktop Month Grid with up to 3 event previews per cell
 /// plus optional lunar/solar-term sublabels and China statutory rest/work badges.
 /// Skips work immediately when `vm != "month"` to keep view tab switching instant.
-pub fn build_month_grid(vm str, yy int, mm int, today_str str, sel_str str, ws str, show_wn bool, show_lunar bool, show_holidays_cn bool, holiday_ov str, evs List<CalEvent>, cw bool, cm bool, cp bool, ci bool, cf bool) {
+pub fn build_month_grid(vm str, yy int, mm int, today_str str, sel_str str, ws str, show_wn bool, show_lunar bool, show_holidays_cn bool, holiday_ov str, evs List<CalEvent>, cw bool, cm bool, cp bool, ci bool, cf bool, lc bool, lg bool, lo bool) {
     var cells = []
     if vm == "month" && yy > 0 && mm >= 1 && mm <= 12 {
         let first_wd = weekday_of(yy, mm, 1)
@@ -471,7 +588,7 @@ pub fn build_month_grid(vm str, yy int, mm int, today_str str, sel_str str, ws s
             var k = 0
             while k < evs.len() {
                 let e = evs[k]
-                if e.start_ymd <= ymd && e.end_ymd >= ymd && cat_enabled(e.category, cw, cm, cp, ci, cf) {
+                if e.start_ymd <= ymd && e.end_ymd >= ymd && cat_enabled(e.category, cw, cm, cp, ci, cf) && layer_enabled(e.layer_id, lc, lg, lo) {
                     cnt = cnt + 1
                     let short_tm = event_short_time(e.all_day, e.start, e.end)
                     let pill_txt = f"${short_tm} ${e.title}"
@@ -522,7 +639,7 @@ pub fn build_month_grid(vm str, yy int, mm int, today_str str, sel_str str, ws s
 
 /// Build the 7-day columns for Week Timeline View around `sel_ymd`.
 /// Skips work immediately when `vm != "week"` to keep view tab switching instant.
-pub fn build_week_columns(vm str, sel_ymd int, today_str str, sel_str str, ws str, show_lunar bool, show_holidays_cn bool, holiday_ov str, evs List<CalEvent>, cw bool, cm bool, cp bool, ci bool, cf bool) {
+pub fn build_week_columns(vm str, sel_ymd int, today_str str, sel_str str, ws str, show_lunar bool, show_holidays_cn bool, holiday_ov str, evs List<CalEvent>, cw bool, cm bool, cp bool, ci bool, cf bool, lc bool, lg bool, lo bool) {
     var cols = []
     if vm == "week" && sel_ymd > 0 {
         let sy = idiv_floor(sel_ymd, 10000)
@@ -570,7 +687,7 @@ pub fn build_week_columns(vm str, sel_ymd int, today_str str, sel_str str, ws st
             var k = 0
             while k < evs.len() {
                 let e = evs[k]
-                if e.start_ymd <= cur_ymd && e.end_ymd >= cur_ymd && cat_enabled(e.category, cw, cm, cp, ci, cf) {
+                if e.start_ymd <= cur_ymd && e.end_ymd >= cur_ymd && cat_enabled(e.category, cw, cm, cp, ci, cf) && layer_enabled(e.layer_id, lc, lg, lo) {
                     cnt = cnt + 1
                     let rng = event_range_label(e.all_day, e.start, e.end, e.start_ymd, e.end_ymd)
                     let card_txt = f"${rng} ${e.title}"
@@ -631,15 +748,25 @@ pub fn build_week_columns(vm str, sel_ymd int, today_str str, sel_str str, ws st
     return cols
 }
 
-/// Filter events by category checkboxes and enrich display labels for Day/Agenda/Inspector.
+/// Filter events by category/layer checkboxes and enrich display labels for Day/Agenda/Inspector.
 /// When `active == false`, returns immediately without scanning `evs`.
-pub fn build_display_events(active bool, evs List<CalEvent>, today_str str, cw bool, cm bool, cp bool, ci bool, cf bool) {
+pub fn build_display_events(active bool, evs List<CalEvent>, today_str str, today_ymd int, cw bool, cm bool, cp bool, ci bool, cf bool, lc bool, lg bool, lo bool) {
     var out = []
     var i = 0
     while active && i < evs.len() {
         let e = evs[i]
-        if cat_enabled(e.category, cw, cm, cp, ci, cf) {
+        if cat_enabled(e.category, cw, cm, cp, ci, cf) && layer_enabled(e.layer_id, lc, lg, lo) {
             let dpart = date_of_dt(e.start)
+            var kd_lbl = ""
+            if e.kind == "milestone" {
+                kd_lbl = "✦ 节点"
+            } else if e.kind == "focus_block" {
+                kd_lbl = "⏱ 专注块"
+            }
+            var src_lbl = ""
+            if e.layer_id != "" && e.layer_id != "local" {
+                src_lbl = f"图层 ${e.source_app}"
+            }
             out.push({
                 id: e.id,
                 title: e.title,
@@ -659,6 +786,16 @@ pub fn build_display_events(active bool, evs List<CalEvent>, today_str str, cw b
                 recurrence_label: recurrence_label(e.recurrence),
                 reminder_min: e.reminder_min,
                 reminder_label: reminder_label(e.reminder_min),
+                kind: e.kind,
+                kind_label: kd_lbl,
+                layer_id: e.layer_id,
+                source_label: src_lbl,
+                origin_year: e.origin_year,
+                countdown_label: event_countdown_label(e.kind, e.origin_year, e.start_ymd, today_ymd),
+                refs_label: extract_refs_badge(e.refs_json),
+                first_ref_query: extract_first_ref_query(e.refs_json),
+                status: e.status,
+                is_done: e.status == "done",
                 day_date: dpart,
                 time_range: event_range_label(e.all_day, e.start, e.end, e.start_ymd, e.end_ymd),
                 is_today: dpart == today_str,

@@ -39,6 +39,13 @@ pub type CalEvent = {
     series_start: str
     series_end: str
     is_occurrence: bool
+    kind: str
+    layer_id: str
+    origin_year: int
+    refs_json: str
+    source_app: str
+    source_entity_id: str
+    status: str
 }
 
 pub type CalPreferences = {
@@ -88,6 +95,40 @@ pub type CalHolidaysYear = {
     year: int
     source: str
     rules: str
+}
+
+/// CALENDAR-006 (v0.3.0): Calendar layer summary (local + external projection layers)
+pub type CalLayerInfo = {
+    layer_id: str
+    label: str
+    source_app: str
+    readonly: bool
+    event_count: int
+}
+
+pub type CalLayersResult = {
+    ok: bool
+    err_code: str
+    layers: []CalLayerInfo
+}
+
+/// CALENDAR-006 (v0.3.0): Lightweight Time Audit over [from_date, to_date]
+pub type CalTimeAudit = {
+    ok: bool
+    err_code: str
+    from_date: str
+    to_date: str
+    total_minutes: int
+    event_count: int
+    milestone_count: int
+    focus_total: int
+    focus_done: int
+    focus_canceled: int
+    work_min: int
+    meeting_min: int
+    personal_min: int
+    important_min: int
+    focus_min: int
 }
 
 pub type IcsResult = {
@@ -294,6 +335,46 @@ pub fn holidays_year(year int) CalHolidaysYear {
     return db.holidays_year(year)
 }
 
+// ═══════════════════════════════════════════════════════════
+// CALENDAR-006 (v0.3.0): Time-Hub events, layers, refs & audit
+// ═══════════════════════════════════════════════════════════
+
+/// Create a Time-Hub event with kind (event/milestone/focus_block), layer, origin_year, refs & status.
+#[api(method = "POST", path = "/api/v1/events/create-hub")]
+pub fn event_create_hub(title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, status str) EventResult {
+    return db.event_create_hub(title, start, end, notes, all_day, category, location, recurrence, recurrence_until, reminder_min, kind, layer_id, origin_year, refs_json, status)
+}
+
+/// Update a Time-Hub event with optimistic lock expected_rev.
+#[api(method = "POST", path = "/api/v1/events/update-hub")]
+pub fn event_update_hub(id str, expected_rev int, title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, status str) EventResult {
+    return db.event_update_hub(id, expected_rev, title, start, end, notes, all_day, category, location, recurrence, recurrence_until, reminder_min, kind, layer_id, origin_year, refs_json, status)
+}
+
+/// Quick status update (planned / done / canceled) for focus blocks and events.
+#[api(method = "POST", path = "/api/v1/events/set-status")]
+pub fn event_set_status(id str, expected_rev int, status str) EventResult {
+    return db.event_set_status(id, expected_rev, status)
+}
+
+/// Filter all stored events referencing a contact/goal/note ref query.
+#[api(method = "GET", path = "/api/v1/events/by-ref")]
+pub fn events_by_ref(ref_query str) EventsList {
+    return db.events_by_ref(ref_query)
+}
+
+/// List local and external projection calendar layers.
+#[api(method = "GET", path = "/api/v1/layers")]
+pub fn layers_list() CalLayersResult {
+    return db.layers_list()
+}
+
+/// Lightweight Time Audit aggregation over [from_date, to_date].
+#[api(method = "GET", path = "/api/v1/audit")]
+pub fn time_audit(from_date str, to_date str) CalTimeAudit {
+    return db.time_audit(from_date, to_date)
+}
+
 /// Export all persisted events to RFC 5545 iCalendar (.ics) text.
 #[api(method = "GET", path = "/api/v1/export/ics")]
 pub fn export_ics() IcsResult {
@@ -431,4 +512,22 @@ pub fn fp_v1_get(cred str, interface_version str, scope str, event_id str) CalFp
 #[api(method = "POST", path = "/api/fp/v1/receipt")]
 pub fn fp_v1_receipt(cred str, interface_version str, operation_id str) CalFpResult {
     return db.fp_receipt(cred, interface_version, operation_id)
+}
+
+/// CALENDAR-006: Idempotently upsert an external app projection event into its own layer (calendar:layer.publish).
+#[api(method = "POST", path = "/api/fp/v1/layer-upsert")]
+pub fn fp_v1_layer_upsert(cred str, interface_version str, scope str, layer_id str, source_entity_id str, title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, kind str, origin_year int, refs_json str, status str) CalFpResult {
+    return db.fp_layer_upsert(cred, interface_version, scope, layer_id, source_entity_id, title, start, end, notes, all_day, category, location, recurrence, recurrence_until, kind, origin_year, refs_json, status)
+}
+
+/// CALENDAR-006: Idempotently remove an external app projection event from its own layer (calendar:layer.publish).
+#[api(method = "POST", path = "/api/fp/v1/layer-remove")]
+pub fn fp_v1_layer_remove(cred str, interface_version str, scope str, layer_id str, source_entity_id str) CalFpResult {
+    return db.fp_layer_remove(cred, interface_version, scope, layer_id, source_entity_id)
+}
+
+/// CALENDAR-006: Managed FeaturePack offline lunar / solar term / almanac query (calendar:lunar).
+#[api(method = "POST", path = "/api/fp/v1/lunar")]
+pub fn fp_v1_lunar(cred str, interface_version str, scope str, date str) CalLunarInfo {
+    return db.fp_lunar(cred, interface_version, scope, date)
 }

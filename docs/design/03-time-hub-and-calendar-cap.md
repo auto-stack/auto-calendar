@@ -1,6 +1,6 @@
 # AutoCalendar v0.3.0 路线设计：时间中枢协议、人际/规划能力边界与系统 Calendar Cap
 
-> 状态：**规划设计（Planned · v0.3.0 / CALENDAR-006）**。本文件定义 AutoCalendar 从「独立日程软件」升级为「AutoOS 时间中枢（Time Hub）与系统级 Calendar Cap」的边界与协议，**不代表已实现**。
+> 状态：**已落地验收（Delivered · v0.3.0 / CALENDAR-006，2026-12-26）**。已通过 7/7 后端 HTTP 集成测试（含 `test_07_time_hub_layers_refs_audit_and_fp_layer_publish`）、5/5 ACE 原生桌面验收与 Vue Vite 生产构建。
 > 关联路线总表：[roadmap-v0.6.md](../roadmap-v0.6.md) · 主产品设计：[01-autocalendar-product-design.md](01-autocalendar-product-design.md) · 通用组件规范：[calendar-component-and-featurepack.md](../specs/calendar/calendar-component-and-featurepack.md)。
 
 ---
