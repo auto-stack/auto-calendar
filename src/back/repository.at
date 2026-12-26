@@ -358,6 +358,11 @@ pub fn event_doc_hub_json(id str, title str, start str, end str, notes str, off_
 
 /// v0.4.0 event document adding recurring single-occurrence EXDATE list (schema_version 1 compatible).
 pub fn event_doc_v4_json(id str, title str, start str, end str, notes str, off_min int, epoch_ms str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, source_app str, source_entity_id str, status str, exdates str) str {
+    return event_doc_v5_json(id, title, start, end, notes, off_min, epoch_ms, all_day, category, location, recurrence, recurrence_until, reminder_min, kind, layer_id, origin_year, refs_json, source_app, source_entity_id, status, exdates, "")
+}
+
+/// v0.5.0 event document adding optional IANA tz_id (schema_version 1 compatible).
+pub fn event_doc_v5_json(id str, title str, start str, end str, notes str, off_min int, epoch_ms str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, source_app str, source_entity_id str, status str, exdates str, tz_id str) str {
     var ad_s str = "false"
     if all_day {
         ad_s = "true"
@@ -367,6 +372,7 @@ pub fn event_doc_v4_json(id str, title str, start str, end str, notes str, off_m
         rj = "[]"
     }
     var ex str = exdates.trim()
+    var tz str = tz_id.trim()
     var s str = "{\"schema_version\":1,\"id\":"
     s = s + enc(id)
     s = s + ",\"title\":"
@@ -409,6 +415,8 @@ pub fn event_doc_v4_json(id str, title str, start str, end str, notes str, off_m
     s = s + enc(status)
     s = s + ",\"exdates\":"
     s = s + enc(ex)
+    s = s + ",\"tz_id\":"
+    s = s + enc(tz)
     s = s + "}"
     return s
 }
@@ -581,6 +589,351 @@ pub fn reminders_dismissed_add(key str) bool {
     }
     var next_arr str = array_append(raw, enc(k))
     return write_confirmed(reminders_dismissed_path(), next_arr)
+}
+
+// ═══════════════════════════════════════════════════════════
+// CALENDAR-008 (v0.5.0): Offline IANA Timezone & DST engine,
+// Remote ICS Subscriptions, and Manifest-Sync Query Index
+// ═══════════════════════════════════════════════════════════
+
+pub fn epoch_min_to_datetime(ep int) str {
+    var ser int = floor_div(ep, 1440)
+    var rem int = ep - ser * 1440
+    var hh int = rem / 60
+    var mm int = rem % 60
+    var ymd int = serial_to_ymd(ser)
+    return ymd_to_str(ymd) + " " + fmt_hhmm(hh, mm)
+}
+
+pub fn valid_tz_id(tz str) bool {
+    var t str = tz.trim()
+    return t == "UTC" || t == "Etc/UTC" || t == "GMT" || t == "Asia/Shanghai" || t == "Asia/Hong_Kong" || t == "Asia/Taipei" || t == "Asia/Singapore" || t == "Asia/Tokyo" || t == "Asia/Seoul" || t == "Asia/Kolkata" || t == "Europe/London" || t == "Europe/Paris" || t == "Europe/Berlin" || t == "America/New_York" || t == "America/Chicago" || t == "America/Denver" || t == "America/Los_Angeles" || t == "Australia/Sydney"
+}
+
+fn tz_std_offset(tz str) int {
+    if tz == "Asia/Shanghai" || tz == "Asia/Hong_Kong" || tz == "Asia/Taipei" || tz == "Asia/Singapore" {
+        return 480
+    }
+    if tz == "Asia/Tokyo" || tz == "Asia/Seoul" {
+        return 540
+    }
+    if tz == "Asia/Kolkata" {
+        return 330
+    }
+    if tz == "Europe/Paris" || tz == "Europe/Berlin" {
+        return 60
+    }
+    if tz == "America/New_York" {
+        return -300
+    }
+    if tz == "America/Chicago" {
+        return -360
+    }
+    if tz == "America/Denver" {
+        return -420
+    }
+    if tz == "America/Los_Angeles" {
+        return -480
+    }
+    if tz == "Australia/Sydney" {
+        return 600
+    }
+    return 0
+}
+
+fn tz_dst_scheme(tz str) str {
+    if tz == "America/New_York" || tz == "America/Chicago" || tz == "America/Denver" || tz == "America/Los_Angeles" {
+        return "us"
+    }
+    if tz == "Europe/London" || tz == "Europe/Paris" || tz == "Europe/Berlin" {
+        return "eu"
+    }
+    if tz == "Australia/Sydney" {
+        return "au"
+    }
+    return "none"
+}
+
+fn nth_sunday_day(y int, m int, nth int) int {
+    var wd1 int = weekday_ymd(y, m, 1)
+    var first_sun int = 1 + ((7 - wd1) % 7)
+    return first_sun + (nth - 1) * 7
+}
+
+fn last_sunday_day(y int, m int) int {
+    var dim int = days_in_month(y, m)
+    var wd_last int = weekday_ymd(y, m, dim)
+    return dim - wd_last
+}
+
+/// True if local wall-clock (y, m, d, hh, mm) falls in DST for tz.
+pub fn tz_is_dst_local(tz str, y int, m int, d int, hh int, mm int) bool {
+    var sch str = tz_dst_scheme(tz)
+    if sch == "none" {
+        return false
+    }
+    var cur int = ymd_to_serial(y, m, d) * 1440 + hh * 60 + mm
+    if sch == "us" {
+        var s_day int = nth_sunday_day(y, 3, 2)
+        var e_day int = nth_sunday_day(y, 11, 1)
+        var s_min int = ymd_to_serial(y, 3, s_day) * 1440 + 120
+        var e_min int = ymd_to_serial(y, 11, e_day) * 1440 + 120
+        return cur >= s_min && cur < e_min
+    }
+    if sch == "eu" {
+        var std_h int = tz_std_offset(tz) / 60
+        var s_day2 int = last_sunday_day(y, 3)
+        var e_day2 int = last_sunday_day(y, 10)
+        var s_min2 int = ymd_to_serial(y, 3, s_day2) * 1440 + (1 + std_h) * 60
+        var e_min2 int = ymd_to_serial(y, 10, e_day2) * 1440 + (2 + std_h) * 60
+        return cur >= s_min2 && cur < e_min2
+    }
+    if sch == "au" {
+        var e_day3 int = nth_sunday_day(y, 4, 1)
+        var s_day3 int = nth_sunday_day(y, 10, 1)
+        var e_min3 int = ymd_to_serial(y, 4, e_day3) * 1440 + 180
+        var s_min3 int = ymd_to_serial(y, 10, s_day3) * 1440 + 120
+        return cur >= s_min3 || cur < e_min3
+    }
+    return false
+}
+
+/// True if local wall-clock (y, m, d, hh, mm) falls inside the 1-hour spring-forward DST gap.
+pub fn tz_is_dst_gap(tz str, y int, m int, d int, hh int, mm int) bool {
+    var sch str = tz_dst_scheme(tz)
+    if sch == "us" {
+        return m == 3 && d == nth_sunday_day(y, 3, 2) && hh == 2
+    }
+    if sch == "eu" {
+        var gap_h int = 1 + tz_std_offset(tz) / 60
+        return m == 3 && d == last_sunday_day(y, 3) && hh == gap_h
+    }
+    if sch == "au" {
+        return m == 10 && d == nth_sunday_day(y, 10, 1) && hh == 2
+    }
+    return false
+}
+
+pub fn tz_offset_min_local(tz str, y int, m int, d int, hh int, mm int) int {
+    var off int = tz_std_offset(tz)
+    if tz_is_dst_local(tz, y, m, d, hh, mm) {
+        off = off + 60
+    }
+    return off
+}
+
+/// Exact UTC offset for tz at a given UTC epoch minute.
+pub fn tz_offset_min_utc(tz str, utc_min int) int {
+    var std_off int = tz_std_offset(tz)
+    var sch str = tz_dst_scheme(tz)
+    if sch == "none" {
+        return std_off
+    }
+    var std_local int = utc_min + std_off
+    var ymd int = serial_to_ymd(floor_div(std_local, 1440))
+    var y int = ymd / 10000
+    if sch == "us" {
+        var s_utc int = ymd_to_serial(y, 3, nth_sunday_day(y, 3, 2)) * 1440 + 120 - std_off
+        var e_utc int = ymd_to_serial(y, 11, nth_sunday_day(y, 11, 1)) * 1440 + 60 - std_off
+        if utc_min >= s_utc && utc_min < e_utc {
+            return std_off + 60
+        }
+        return std_off
+    }
+    if sch == "eu" {
+        var s_utc2 int = ymd_to_serial(y, 3, last_sunday_day(y, 3)) * 1440 + 60
+        var e_utc2 int = ymd_to_serial(y, 10, last_sunday_day(y, 10)) * 1440 + 60
+        if utc_min >= s_utc2 && utc_min < e_utc2 {
+            return std_off + 60
+        }
+        return std_off
+    }
+    if sch == "au" {
+        var e_utc3 int = ymd_to_serial(y, 4, nth_sunday_day(y, 4, 1)) * 1440 + 120 - std_off
+        var s_utc3 int = ymd_to_serial(y, 10, nth_sunday_day(y, 10, 1)) * 1440 + 120 - std_off
+        if utc_min >= s_utc3 || utc_min < e_utc3 {
+            return std_off + 60
+        }
+        return std_off
+    }
+    return std_off
+}
+
+/// Parse ICS DTSTART/DTEND honoring Z (UTC) or TZID=..., converting to host_offset_min wall time.
+pub fn ics_tz_value_to_local(val str, tzid str, host_offset_min int, is_end bool) str {
+    var v str = val.trim()
+    var base str = ics_value_to_wall(v, is_end)
+    if base == "" {
+        return ""
+    }
+    var n int = v.len()
+    if n == 8 {
+        return base
+    }
+    var ep int = datetime_to_epoch_min(base)
+    if ep < 0 {
+        return base
+    }
+    var is_utc bool = v.ends_with("Z") || v.ends_with("z")
+    if is_utc {
+        return epoch_min_to_datetime(ep + host_offset_min)
+    }
+    var tzt str = tzid.trim()
+    if tzt != "" && valid_tz_id(tzt) {
+        var y int = int_at(base, 0, 4)
+        var m int = int_at(base, 5, 2)
+        var d int = int_at(base, 8, 2)
+        var hh int = int_at(base, 11, 2)
+        var mm int = int_at(base, 14, 2)
+        var src_off int = tz_offset_min_local(tzt, y, m, d, hh, mm)
+        return epoch_min_to_datetime(ep - src_off + host_offset_min)
+    }
+    return base
+}
+
+/// Extract TZID parameter from an ICS property line like "DTSTART;TZID=America/New_York:20260715T090000".
+pub fn ics_extract_tzid(line str) str {
+    var parts = line.split(":")
+    if parts.len() < 2 {
+        return ""
+    }
+    var hdr str = parts[0]
+    var segs = hdr.split(";")
+    var i int = 1
+    while i < segs.len() {
+        var seg str = segs[i].trim()
+        if seg.starts_with("TZID=") {
+            return seg.replace("TZID=", "").trim()
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+// ─── Manifest-synchronized query index & compaction (CALENDAR-008)
+
+pub fn index_path() str {
+    return store_dir() + "/index-v1.json"
+}
+
+pub fn index_load_if_fresh(expected_rev int) str {
+    var p str = index_path()
+    if !fs_exists(p) || fs.is_dir(p) {
+        return ""
+    }
+    var raw str = fs.read_text(p)
+    if !json_ok(raw) {
+        return ""
+    }
+    var doc = json.parse(raw)
+    if json.as_int(json.get(doc, "schema_version")) != 1 {
+        return ""
+    }
+    if json.as_int(json.get(doc, "rev")) != expected_rev {
+        return ""
+    }
+    var items_s str = json.encode(json.get(doc, "items"))
+    if !items_s.starts_with("[") {
+        return ""
+    }
+    return raw
+}
+
+pub fn index_store(rev int, corrupt_cnt int, items_json str) bool {
+    if !fs_mkdir(store_dir()) {
+        return false
+    }
+    var s str = "{\"schema_version\":1,\"rev\":" + num(rev) + ",\"corrupt\":" + num(corrupt_cnt) + ",\"items\":" + items_json + "}"
+    return write_confirmed(index_path(), s)
+}
+
+/// Remove event revision files under store/events/ not referenced by current manifest.
+pub fn compact_prune_superseded(entries str) int {
+    if !fs_exists(events_dir()) || !fs.is_dir(events_dir()) {
+        return 0
+    }
+    var cnt int = entries_count(entries)
+    var names List<str> = fs.dir_names(events_dir())
+    var pruned int = 0
+    var i int = 0
+    while i < names.len() {
+        var name str = names[i]
+        if name.ends_with(".json") {
+            var keep bool = false
+            var j int = 0
+            while j < cnt {
+                if entry_file(entries, j) == name {
+                    keep = true
+                    break
+                }
+                j = j + 1
+            }
+            if !keep {
+                if delete_confirmed(events_dir() + "/" + name) {
+                    pruned = pruned + 1
+                }
+            }
+        }
+        i = i + 1
+    }
+    return pruned
+}
+
+// ─── Remote .ics Subscriptions persistence (CALENDAR-008)
+
+pub fn subscriptions_path() str {
+    return store_dir() + "/subscriptions.json"
+}
+
+pub fn valid_sub_url(u str) bool {
+    var t str = u.trim()
+    if t.len() <= 10 || t.len() > 1000 {
+        return false
+    }
+    return t.starts_with("http://") || t.starts_with("https://")
+}
+
+pub fn subscriptions_load() str {
+    var p str = subscriptions_path()
+    if !fs_exists(p) || fs.is_dir(p) {
+        return "[]"
+    }
+    var raw str = fs.read_text(p)
+    if !json_ok(raw) {
+        return "[]"
+    }
+    var arr = json.parse(raw)
+    var enc_s str = json.encode(arr)
+    if !enc_s.starts_with("[") {
+        return "[]"
+    }
+    return enc_s
+}
+
+pub fn subscriptions_save(arr_json str) bool {
+    if !fs_mkdir(store_dir()) {
+        return false
+    }
+    return write_confirmed(subscriptions_path(), arr_json)
+}
+
+pub fn sub_record_json(id str, name str, url str, category str, layer_id str, last_sync_at str, last_status str, last_err str, event_count int, enabled bool) str {
+    var en_s str = "false"
+    if enabled {
+        en_s = "true"
+    }
+    var s str = "{\"id\":" + enc(id)
+    s = s + ",\"name\":" + enc(name)
+    s = s + ",\"url\":" + enc(url)
+    s = s + ",\"category\":" + enc(category)
+    s = s + ",\"layer_id\":" + enc(layer_id)
+    s = s + ",\"last_sync_at\":" + enc(last_sync_at)
+    s = s + ",\"last_status\":" + enc(last_status)
+    s = s + ",\"last_err\":" + enc(last_err)
+    s = s + ",\"event_count\":" + num(event_count)
+    s = s + ",\"enabled\":" + en_s
+    s = s + "}"
+    return s
 }
 
 pub fn valid_event_kind(k str) bool {
@@ -1477,7 +1830,7 @@ fn recover_unknown() str {
         var ni int = 0
         while ni < names.len() {
             var nm str = names[ni]
-            if nm != "preferences.json" && nm != "reminders-dismissed.json" {
+            if nm != "preferences.json" && nm != "reminders-dismissed.json" && nm != "index-v1.json" && nm != "subscriptions.json" {
                 traces = true
             }
             ni = ni + 1

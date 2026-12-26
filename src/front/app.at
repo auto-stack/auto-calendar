@@ -101,6 +101,13 @@ widget App {
         SkipOccurrence(str, int, str),
         RescheduleTomorrow(str, int, str),
         DismissReminder(str),
+        ToggleSubsPanel,
+        SubDraftName(str),
+        SubDraftUrl(str),
+        AddSubscription,
+        SyncSubscription(str),
+        DeleteSubscription(str),
+        RunStoreCompact,
         FormKind(str),
         FormOriginYear(str),
         FormRefs(str),
@@ -516,6 +523,11 @@ widget App {
                                         variant: "ghost"
                                         style: if .store.show_audit { seg_tab_on } else { "h-6 w-auto px-1.5 border-0 rounded text-[11px] text-primary hover:bg-primary/10" }
                                     }
+                                    button "订阅" {
+                                        onclick: .ToggleSubsPanel
+                                        variant: "ghost"
+                                        style: if .store.show_subs_panel { seg_tab_on } else { "h-6 w-auto px-1.5 border-0 rounded text-[11px] text-primary hover:bg-primary/10" }
+                                    }
                                     button ".ics" {
                                         onclick: .ToggleIcsPanel
                                         variant: "ghost"
@@ -694,6 +706,95 @@ widget App {
                                                 }
                                             }
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        // ── Remote .ics Subscriptions & Storage Governance Drawer (v0.5.0) ─
+                        if .store.show_subs_panel {
+                            col {
+                                style: drawer_card
+                                row {
+                                    style: "w-full items-center justify-between"
+                                    text "远端日历订阅与存储治理" { style: "text-sm font-bold text-foreground" }
+                                    button "✕" {
+                                        onclick: .ToggleSubsPanel
+                                        variant: "ghost"
+                                        style: ghost_btn
+                                    }
+                                }
+                                if .store.sub_status_msg != "" {
+                                    text .store.sub_status_msg { style: "text-xs font-medium text-primary" }
+                                }
+                                row {
+                                    style: "w-full items-center gap-2"
+                                    input {
+                                        value: .store.sub_draft_name
+                                        oninput: .SubDraftName
+                                        placeholder: "订阅名称（如 团队假期）"
+                                        style: "w-40 h-8 rounded-lg border border-border bg-background px-2 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary"
+                                    }
+                                    input {
+                                        value: .store.sub_draft_url
+                                        oninput: .SubDraftUrl
+                                        onenter: .AddSubscription
+                                        placeholder: "https://example.com/calendar.ics"
+                                        style: "flex-1 min-w-0 h-8 rounded-lg border border-border bg-background px-2 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary"
+                                    }
+                                    button "＋ 订阅" {
+                                        onclick: .AddSubscription
+                                        style: primary_btn
+                                    }
+                                }
+                                if .store.subscriptions.len() == 0 {
+                                    text "尚未添加远端 .ics 订阅源。" { style: caption_text }
+                                } else {
+                                    col {
+                                        style: "w-full gap-1.5"
+                                        for sub in .store.subscriptions {
+                                            row {
+                                                style: "w-full items-center justify-between gap-2 p-2 rounded-lg border border-border bg-background"
+                                                col {
+                                                    style: "flex-1 min-w-0 gap-0.5"
+                                                    row {
+                                                        style: "w-auto items-center gap-1.5"
+                                                        text sub.name { style: "text-xs font-semibold text-foreground" }
+                                                        text f"${sub.event_count} 条" { style: meta_chip_primary }
+                                                        if sub.last_sync_at != "" {
+                                                            text f"上次同步 ${sub.last_sync_at}" { style: "text-[10px] text-muted-foreground" }
+                                                        }
+                                                    }
+                                                    text sub.url { style: "text-[11px] text-muted-foreground truncate" }
+                                                }
+                                                row {
+                                                    style: "w-auto items-center gap-1 shrink-0"
+                                                    button "同步" {
+                                                        onclick: .SyncSubscription(sub.id)
+                                                        variant: "ghost"
+                                                        style: chip_on
+                                                    }
+                                                    button "移除" {
+                                                        onclick: .DeleteSubscription(sub.id)
+                                                        variant: "ghost"
+                                                        style: danger_btn
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                row {
+                                    style: "w-full items-center justify-between pt-2 border-t border-border/60 gap-2"
+                                    if .store.compact_status_msg != "" {
+                                        text .store.compact_status_msg { style: "text-[11px] text-muted-foreground flex-1 truncate" }
+                                    } else {
+                                        text "v2 事件快照压缩与索引加速维护（保留恢复身份水位与墓碑）" { style: "text-[11px] text-muted-foreground flex-1 truncate" }
+                                    }
+                                    button "压缩并重建索引" {
+                                        onclick: .RunStoreCompact
+                                        variant: "ghost"
+                                        style: chip_off
                                     }
                                 }
                             }
@@ -1535,14 +1636,17 @@ widget App {
                                         if ev.location != "" {
                                             text f"📍 ${ev.location}" { style: "text-xs text-muted-foreground" }
                                         }
-                                        if ev.recurrence_label != "" || ev.reminder_label != "" {
+                                        if ev.recurrence_label != "" || ev.reminder_label != "" || ev.tz_id != "" {
                                             row {
-                                                style: "w-auto items-center gap-1.5"
+                                                style: "w-full flex-wrap items-center gap-1.5"
                                                 if ev.recurrence_label != "" {
                                                     text f"↻ ${ev.recurrence_label}" { style: meta_chip_primary }
                                                 }
                                                 if ev.reminder_label != "" {
                                                     text f"🔔 ${ev.reminder_label}" { style: meta_chip }
+                                                }
+                                                if ev.tz_id != "" {
+                                                    text f"🌐 ${ev.tz_id}" { style: meta_chip }
                                                 }
                                             }
                                         }
@@ -1664,6 +1768,13 @@ widget App {
         .SkipOccurrence(id, rev, occ_d) -> { store.SkipOccurrence(id, rev, occ_d) }
         .RescheduleTomorrow(id, rev, occ_d) -> { store.RescheduleTomorrow(id, rev, occ_d) }
         .DismissReminder(rkey) -> { store.DismissReminder(rkey) }
+        .ToggleSubsPanel -> { store.ToggleSubsPanel() }
+        .SubDraftName(v) -> { store.SubDraftName(v) }
+        .SubDraftUrl(v) -> { store.SubDraftUrl(v) }
+        .AddSubscription -> { store.AddSubscription() }
+        .SyncSubscription(sid) -> { store.SyncSubscription(sid) }
+        .DeleteSubscription(sid) -> { store.DeleteSubscription(sid) }
+        .RunStoreCompact -> { store.RunStoreCompact() }
         .FormKind(kd) -> { store.FormKind(kd) }
         .FormOriginYear(v) -> { store.FormOriginYear(v) }
         .FormRefs(v) -> { store.FormRefs(v) }

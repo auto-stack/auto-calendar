@@ -7,7 +7,7 @@
 //     retain all form input verbatim.
 //   - API calls stay INLINE in handlers so the Vue generator marks them async.
 
-use back.api: now, events_list, event_create, event_update, event_delete, event_create_rich, event_update_rich, event_create_hub, event_update_hub, event_set_status, event_skip_occurrence, event_detach_occurrence, event_reschedule, events_search, events_by_ref, layers_list, time_audit, year_summary, reminders_due, reminder_dismiss, prefs_get, prefs_save, prefs_save_v2, holidays_year, export_ics, import_ics, cal_wi_day, cal_wi_create, cal_wi_set_done, cal_wi_reschedule, CalEvent, CalDueReminder, CalWorkItemView
+use back.api: now, events_list, event_create, event_update, event_delete, event_create_rich, event_update_rich, event_create_hub, event_update_hub, event_set_status, event_skip_occurrence, event_detach_occurrence, event_reschedule, events_search, events_by_ref, layers_list, time_audit, year_summary, reminders_due, reminder_dismiss, subscriptions_list, subscription_add, subscription_delete, subscription_sync, store_compact, prefs_get, prefs_save, prefs_save_v2, holidays_year, export_ics, import_ics, cal_wi_day, cal_wi_create, cal_wi_set_done, cal_wi_reschedule, CalEvent, CalDueReminder, CalSubscription, CalWorkItemView
 use workitemsfp.fp_schedule_tasks_panel: FpScheduleTaskRow
 
 fn cal_parse_digits(s str, start int, count int) int {
@@ -346,6 +346,14 @@ store CalendarStore {
         var year_month_counts_csv str = "0,0,0,0,0,0,0,0,0,0,0,0"
         var year_day_counts_rules str = ""
         var due_reminders []CalDueReminder = []
+
+        // ── CALENDAR-008 (v0.5.0) Remote .ics subscriptions & store compaction
+        var show_subs_panel bool = false
+        var subscriptions []CalSubscription = []
+        var sub_draft_name str = ""
+        var sub_draft_url str = ""
+        var sub_status_msg str = ""
+        var compact_status_msg str = ""
     }
 
     msg {
@@ -372,6 +380,13 @@ store CalendarStore {
         SkipOccurrence(str, int, str),
         RescheduleTomorrow(str, int, str),
         DismissReminder(str),
+        ToggleSubsPanel,
+        SubDraftName(str),
+        SubDraftUrl(str),
+        AddSubscription,
+        SyncSubscription(str),
+        DeleteSubscription(str),
+        RunStoreCompact,
         FormKind(str),
         FormOriginYear(str),
         FormRefs(str),
@@ -1037,6 +1052,104 @@ store CalendarStore {
                 if rm.ok {
                     .due_reminders = rm.items
                 }
+            }
+        }
+
+        .ToggleSubsPanel -> {
+            .show_subs_panel = !.show_subs_panel
+            .sub_status_msg = ""
+            .compact_status_msg = ""
+            if .show_subs_panel {
+                var sl = subscriptions_list().wait
+                if sl.ok {
+                    .subscriptions = sl.items
+                }
+            }
+        }
+
+        .SubDraftName(v) -> { .sub_draft_name = v }
+        .SubDraftUrl(v) -> { .sub_draft_url = v }
+
+        .AddSubscription -> {
+            let nm = .sub_draft_name.trim()
+            let u = .sub_draft_url.trim()
+            if nm == "" || u == "" {
+                .sub_status_msg = "请填写订阅名称与 http(s):// .ics 地址"
+                return
+            }
+            var res = subscription_add(nm, u, "work").wait
+            if res.ok {
+                .subscriptions = res.items
+                .sub_draft_name = ""
+                .sub_draft_url = ""
+                .sub_status_msg = f"已添加订阅「${nm}」，点击同步即可拉取日程"
+            } else {
+                .sub_status_msg = f"添加失败：${res.err_code}"
+            }
+        }
+
+        .SyncSubscription(sid) -> {
+            .sub_status_msg = "正在同步远端 .ics 订阅…"
+            var sr = subscription_sync(sid).wait
+            if sr.ok {
+                .store_rev = sr.rev
+                .sub_status_msg = f"同步完成：新增 ${sr.added}，更新 ${sr.updated}，清理 ${sr.removed}（共 ${sr.total} 条）"
+                var sl = subscriptions_list().wait
+                if sl.ok {
+                    .subscriptions = sl.items
+                }
+                let first_ymd = .year * 10000 + .month * 100 + 1
+                let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+                var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
+                if lst.ok {
+                    .month_events = lst.events
+                    .store_rev = lst.rev
+                }
+                var day = events_list(.selected_date, .selected_date).wait
+                if day.ok {
+                    .day_events = day.events
+                }
+            } else {
+                if sr.err_code == "recovery_unproven" {
+                    .recovery_state = "unproven"
+                }
+                .sub_status_msg = f"同步失败：${sr.err_code} ${sr.err_detail}"
+            }
+        }
+
+        .DeleteSubscription(sid) -> {
+            var res = subscription_delete(sid).wait
+            if res.ok {
+                .subscriptions = res.items
+                .sub_status_msg = "已移除订阅并清理关联日程"
+                let first_ymd = .year * 10000 + .month * 100 + 1
+                let last_ymd = .year * 10000 + .month * 100 + .DaysInMonth(.year, .month)
+                var lst = events_list(cal_fmt_ymd(cal_add_days_ymd(first_ymd, -7)), cal_fmt_ymd(cal_add_days_ymd(last_ymd, 7))).wait
+                if lst.ok {
+                    .month_events = lst.events
+                    .store_rev = lst.rev
+                }
+                var day = events_list(.selected_date, .selected_date).wait
+                if day.ok {
+                    .day_events = day.events
+                }
+            } else {
+                if res.err_code == "recovery_unproven" {
+                    .recovery_state = "unproven"
+                }
+                .sub_status_msg = f"移除失败：${res.err_code}"
+            }
+        }
+
+        .RunStoreCompact -> {
+            var cr = store_compact().wait
+            if cr.ok {
+                .compact_status_msg = f"压缩完成：活跃 ${cr.live_events} 条，清理 ${cr.pruned_files} 个旧快照，索引已重建（rev ${cr.rev}）"
+            } else {
+                if cr.err_code == "recovery_unproven" {
+                    .recovery_state = "unproven"
+                }
+                .compact_status_msg = f"压缩拒绝：${cr.err_code}"
             }
         }
 

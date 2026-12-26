@@ -16,6 +16,7 @@ on an isolated port & temporary `AUTO_CALENDAR_DATA` directory, verifying:
 """
 from __future__ import annotations
 
+import http.server
 import json
 import os
 import pathlib
@@ -23,6 +24,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.parse
@@ -1446,6 +1448,238 @@ class DailyUseApiTest(unittest.TestCase):
         )
         self.assertFalse(rs_unp["ok"])
         self.assertEqual(rs_unp["err_code"], "recovery_unproven")
+
+    def test_09_subscriptions_timezone_dst_and_scale_compact(self) -> None:
+        d_root = self.switch_store("v050_sub_tz_scale")
+
+        # 1. Offline IANA Timezone + DST conversion & spring-forward gap check
+        ny_win = self.api_get(
+            "/api/v1/tz/convert",
+            {"dt": "2026-01-15 09:00", "from_tz": "America/New_York", "to_tz": "Asia/Shanghai"},
+        )
+        self.assertTrue(ny_win["ok"], ny_win)
+        self.assertEqual(ny_win["converted_dt"], "2026-01-15 22:00")
+        self.assertEqual(ny_win["from_offset_min"], -300)
+        self.assertEqual(ny_win["to_offset_min"], 480)
+        self.assertFalse(ny_win["from_dst"])
+        self.assertFalse(ny_win["in_dst_gap"])
+
+        ny_sum = self.api_get(
+            "/api/v1/tz/convert",
+            {"dt": "2026-07-15 09:00", "from_tz": "America/New_York", "to_tz": "Asia/Shanghai"},
+        )
+        self.assertTrue(ny_sum["ok"], ny_sum)
+        self.assertEqual(ny_sum["converted_dt"], "2026-07-15 21:00")
+        self.assertEqual(ny_sum["from_offset_min"], -240)
+        self.assertTrue(ny_sum["from_dst"])
+
+        # 2026-03-08 is 2nd Sunday of March -> 02:30 does not exist in America/New_York
+        ny_gap = self.api_get(
+            "/api/v1/tz/convert",
+            {"dt": "2026-03-08 02:30", "from_tz": "America/New_York", "to_tz": "UTC"},
+        )
+        self.assertTrue(ny_gap["ok"], ny_gap)
+        self.assertTrue(ny_gap["in_dst_gap"])
+
+        # Europe/London BST in July (+60) -> Asia/Tokyo (+540) = +8h
+        lon_sum = self.api_get(
+            "/api/v1/tz/convert",
+            {"dt": "2026-07-01 12:00", "from_tz": "Europe/London", "to_tz": "Asia/Tokyo"},
+        )
+        self.assertTrue(lon_sum["ok"], lon_sum)
+        self.assertEqual(lon_sum["converted_dt"], "2026-07-01 20:00")
+        self.assertTrue(lon_sum["from_dst"])
+
+        # Australia/Sydney Southern Hemisphere DST (Jan = AEDT +660, Jul = AEST +600)
+        syd_jan = self.api_get(
+            "/api/v1/tz/convert",
+            {"dt": "2026-01-15 11:00", "from_tz": "Australia/Sydney", "to_tz": "UTC"},
+        )
+        self.assertTrue(syd_jan["ok"], syd_jan)
+        self.assertEqual(syd_jan["converted_dt"], "2026-01-15 00:00")
+        self.assertTrue(syd_jan["from_dst"])
+
+        # 2. Real local HTTP server serving a remote .ics subscription feed
+        feed_state = {
+            "ics": (
+                "BEGIN:VCALENDAR\r\n"
+                "VERSION:2.0\r\n"
+                "BEGIN:VEVENT\r\n"
+                "UID:remote-ny-1\r\n"
+                "DTSTART;TZID=America/New_York:20260715T090000\r\n"
+                "DTEND;TZID=America/New_York:20260715T100000\r\n"
+                "SUMMARY:纽约全球周会\r\n"
+                "LOCATION:Zoom\r\n"
+                "END:VEVENT\r\n"
+                "BEGIN:VEVENT\r\n"
+                "UID:remote-utc-2\r\n"
+                "DTSTART:20260716T020000Z\r\n"
+                "DTEND:20260716T030000Z\r\n"
+                "SUMMARY:UTC 运维窗口\r\n"
+                "END:VEVENT\r\n"
+                "END:VCALENDAR\r\n"
+            )
+        }
+
+        class FeedHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                data = feed_state["ics"].encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/calendar; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, fmt: str, *args: object) -> None:
+                pass
+
+        srv = http.server.HTTPServer(("127.0.0.1", 0), FeedHandler)
+        feed_port = srv.server_address[1]
+        thr = threading.Thread(target=srv.serve_forever, daemon=True)
+        thr.start()
+        try:
+            feed_url = f"http://127.0.0.1:{feed_port}/team.ics"
+            added_sub = self.api_post(
+                "/api/v1/subscriptions/add",
+                {"name": "国际团队日历", "url": feed_url, "category": "meeting"},
+            )
+            self.assertTrue(added_sub["ok"], added_sub)
+            self.assertEqual(added_sub["count"], 1)
+            sub_id = added_sub["items"][0]["id"]
+            sub_lid = added_sub["items"][0]["layer_id"]
+            self.assertEqual(sub_lid, f"layer:sub:{sub_id}")
+
+            # First sync: 2 added
+            s1 = self.api_post("/api/v1/subscriptions/sync", {"id": sub_id})
+            self.assertTrue(s1["ok"], s1)
+            self.assertEqual((s1["added"], s1["updated"], s1["removed"], s1["total"]), (2, 0, 0, 2))
+
+            # Verify timezone conversion to host offset (+480) & tz_id preserved
+            july = self.api_get("/api/v1/events", {"from_date": "2026-07-15", "to_date": "2026-07-16"})
+            self.assertTrue(july["ok"], july)
+            by_t = {e["title"]: e for e in july["events"]}
+            self.assertIn("纽约全球周会", by_t)
+            self.assertEqual(by_t["纽约全球周会"]["start"], "2026-07-15 21:00")
+            self.assertEqual(by_t["纽约全球周会"]["tz_id"], "America/New_York")
+            self.assertEqual(by_t["纽约全球周会"]["layer_id"], sub_lid)
+            self.assertIn("UTC 运维窗口", by_t)
+            self.assertEqual(by_t["UTC 运维窗口"]["start"], "2026-07-16 10:00")
+            self.assertEqual(by_t["UTC 运维窗口"]["tz_id"], "UTC")
+
+            # Idempotent re-sync with unchanged feed
+            s2 = self.api_post("/api/v1/subscriptions/sync", {"id": sub_id})
+            self.assertTrue(s2["ok"], s2)
+            self.assertEqual((s2["added"], s2["updated"], s2["removed"], s2["total"]), (0, 0, 0, 2))
+
+            # Mutate remote feed: edit remote-ny-1, remove remote-utc-2, add remote-3
+            feed_state["ics"] = (
+                "BEGIN:VCALENDAR\r\n"
+                "VERSION:2.0\r\n"
+                "BEGIN:VEVENT\r\n"
+                "UID:remote-ny-1\r\n"
+                "DTSTART;TZID=America/New_York:20260715T090000\r\n"
+                "DTEND;TZID=America/New_York:20260715T103000\r\n"
+                "SUMMARY:纽约全球周会（延长）\r\n"
+                "LOCATION:Zoom Room B\r\n"
+                "END:VEVENT\r\n"
+                "BEGIN:VEVENT\r\n"
+                "UID:remote-3\r\n"
+                "DTSTART;VALUE=DATE:20260720\r\n"
+                "DTEND;VALUE=DATE:20260721\r\n"
+                "SUMMARY:海外休假日\r\n"
+                "END:VEVENT\r\n"
+                "END:VCALENDAR\r\n"
+            )
+            s3 = self.api_post("/api/v1/subscriptions/sync", {"id": sub_id})
+            self.assertTrue(s3["ok"], s3)
+            self.assertEqual((s3["added"], s3["updated"], s3["removed"], s3["total"]), (1, 1, 1, 2))
+
+            july2 = self.api_get("/api/v1/events", {"from_date": "2026-07-15", "to_date": "2026-07-20"})
+            titles2 = sorted(e["title"] for e in july2["events"])
+            self.assertEqual(titles2, ["海外休假日", "纽约全球周会（延长）"])
+
+            # Delete subscription purges projected events automatically
+            dsub = self.api_post("/api/v1/subscriptions/delete", {"id": sub_id})
+            self.assertTrue(dsub["ok"], dsub)
+            self.assertEqual(dsub["count"], 0)
+            july3 = self.api_get("/api/v1/events", {"from_date": "2026-07-15", "to_date": "2026-07-20"})
+            self.assertEqual(july3["count"], 0)
+
+            # 3. High-scale query index (index-v1.json) & safe compaction
+            created_ids = []
+            rev = july3["rev"]
+            for idx_n in range(25):
+                day_num = 1 + (idx_n % 25)
+                cr = self.api_post(
+                    "/api/v1/events",
+                    {
+                        "title": f"批量事件-{idx_n + 1}",
+                        "start": f"2026-08-{day_num:02d} 09:00",
+                        "end": f"2026-08-{day_num:02d} 10:00",
+                        "notes": "scale test",
+                    },
+                )
+                self.assertTrue(cr["ok"], cr)
+                created_ids.append(cr["event"]["id"])
+                rev = cr["rev"]
+            # Update first 5 events twice -> 10 superseded revision files
+            for upd_id in created_ids[:5]:
+                for round_i in range(2):
+                    ur = self.api_post(
+                        "/api/v1/events/update",
+                        {
+                            "id": upd_id,
+                            "expected_rev": rev,
+                            "title": f"已更新-{upd_id}-r{round_i + 1}",
+                            "start": "2026-08-01 10:00",
+                            "end": "2026-08-01 11:00",
+                            "notes": "updated",
+                        },
+                    )
+                    self.assertTrue(ur["ok"], ur)
+                    rev = ur["rev"]
+
+            aug = self.api_get("/api/v1/events", {"from_date": "2026-08-01", "to_date": "2026-08-31"})
+            self.assertTrue(aug["ok"], aug)
+            self.assertEqual(aug["count"], 25)
+            idx_file = d_root / "store" / "index-v1.json"
+            self.assertTrue(idx_file.is_file(), "index-v1.json should be built on read")
+            idx_doc = json.loads(idx_file.read_text(encoding="utf-8"))
+            self.assertEqual(idx_doc["rev"], rev)
+            self.assertEqual(len(idx_doc["items"]), 25)
+
+            events_dir = d_root / "store" / "events"
+            before_files = list(events_dir.glob("*.json"))
+            self.assertEqual(len(before_files), 35)
+
+            cmp_res = self.api_post("/api/v1/store/compact", {})
+            self.assertTrue(cmp_res["ok"], cmp_res)
+            self.assertEqual(cmp_res["live_events"], 25)
+            self.assertEqual(cmp_res["pruned_files"], 10)
+            self.assertTrue(cmp_res["index_rebuilt"])
+            after_files = list(events_dir.glob("*.json"))
+            self.assertEqual(len(after_files), 25)
+
+            # Re-add subscription then damage identity + manifest -> recovery_unproven blocks both compact & sync
+            sub2 = self.api_post(
+                "/api/v1/subscriptions/add",
+                {"name": "保全测试源", "url": feed_url, "category": "work"},
+            )
+            self.assertTrue(sub2["ok"], sub2)
+            sub2_id = sub2["items"][0]["id"]
+            (d_root / "store" / "manifest.json").unlink()
+            (d_root / "store" / "identity.json").write_text('{"schema_version":99}', encoding="utf-8")
+
+            cmp_unp = self.api_post("/api/v1/store/compact", {})
+            self.assertFalse(cmp_unp["ok"])
+            self.assertEqual(cmp_unp["err_code"], "recovery_unproven")
+
+            sync_unp = self.api_post("/api/v1/subscriptions/sync", {"id": sub2_id})
+            self.assertFalse(sync_unp["ok"])
+            self.assertEqual(sync_unp["err_code"], "recovery_unproven")
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

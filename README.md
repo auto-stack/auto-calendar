@@ -52,6 +52,7 @@ auto run -r vm  # VM 原生窗口（同一 Rust 后端 17821）
   - [v0.2.0 路线设计：离线农历、节气、法定调休、农历重复与可选老黄历](docs/design/02-lunar-holidays-and-almanac.md)
   - [v0.3.0 路线设计：时间中枢协议、人际/规划边界与系统 Calendar Cap](docs/design/03-time-hub-and-calendar-cap.md)
   - [v0.4.0 路线设计：年视图热力概览、重复单次例外（EXDATE）、到期提醒引擎与快捷改期](docs/design/04-year-view-exdate-and-reminders.md)
+  - [v0.5.0 路线设计：远端 `.ics` 订阅增量同步、离线 IANA 时区/DST 引擎与千级事件索引治理](docs/design/05-subscriptions-timezone-and-scale.md)
 - **核心规范**：
   - [日常可用桌面工作台规范（CALENDAR-004）](docs/specs/calendar/daily-use-workbench.md)
   - [通用日历组件与 FeaturePack 规范（`calendarfp`）](docs/specs/calendar/calendar-component-and-featurepack.md)
@@ -71,3 +72,4 @@ auto run -r vm  # VM 原生窗口（同一 Rust 后端 17821）
 - **v0.2.0 / CALENDAR-005**（2026-12-26，tag `v0.2.0`）：1900–2100 离线农历/二十四节气/传统节日、2025–2027 法定节假日调休（含本地热更）、`lunar_yearly` 农历年度重复、可选现代老黄历卡片与 `calendar.fpack/1` 基础受管接口。
 - **v0.3.0 / CALENDAR-006**（2026-12-26，tag `v0.3.0`）：时间中枢协议（多源图层、`event/milestone/focus_block` 纪念日倒数与专注时间盒、`refs` 关联筛选、时间投入复盘）及 `calendar.fpack/1` 幂等外部图层同步（`calendar:layer.publish`、`calendar:lunar`）。
 - **v0.4.0 / CALENDAR-007**（2026-12-26，tag `v0.4.0`）：年视图 12 月热力概览（`GET /api/v1/year-summary`）、重复事件单次例外 `EXDATE`（`skip-occurrence` / `detach-occurrence` + `.ics` 往返）、一键改期（`reschedule` / `+1天`）、后端墙钟到期提醒引擎与持久化消警（`/api/v1/reminders/due`、`dismiss`、`calendar.fpack/1` `/api/fp/v1/due-reminders`）及 AutoOS 桌面时钟浮层同步。
+- **v0.5.0 / CALENDAR-008**（2026-12-26，tag `v0.5.0`）：远端 `.ics` 订阅管理与幂等差量同步（`layer:sub:<id>`）、离线 IANA 时区/DST 转换与春季跳过时段检测（`GET /api/v1/tz/convert` + `.ics` `TZID`/`Z` 自动换算）、以及 `store/index-v1.json` 单文件查询索引与历史快照安全压缩（`POST /api/v1/store/compact`）。

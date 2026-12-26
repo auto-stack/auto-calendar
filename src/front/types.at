@@ -27,6 +27,7 @@ type CalEvent {
     source_entity_id str
     status str
     exdates str
+    tz_id str
 }
 
 type CalPreferences {
@@ -118,6 +119,62 @@ type CalReminderDismissResult {
     err_code str
     key str
     dismissed bool
+}
+
+type CalSubscription {
+    id str
+    name str
+    url str
+    category str
+    layer_id str
+    last_sync_at str
+    last_status str
+    last_err str
+    event_count int
+    enabled bool
+}
+
+type CalSubscriptionsResult {
+    ok bool
+    err_code str
+    count int
+    items []CalSubscription
+}
+
+type CalSubscriptionSyncResult {
+    ok bool
+    err_code str
+    err_detail str
+    id str
+    layer_id str
+    added int
+    updated int
+    removed int
+    total int
+    rev int
+}
+
+type CalTzConvertResult {
+    ok bool
+    err_code str
+    from_tz str
+    to_tz str
+    input_dt str
+    converted_dt str
+    from_offset_min int
+    to_offset_min int
+    from_dst bool
+    to_dst bool
+    in_dst_gap bool
+}
+
+type CalCompactResult {
+    ok bool
+    err_code str
+    rev int
+    live_events int
+    pruned_files int
+    index_rebuilt bool
 }
 
 type IcsResult {

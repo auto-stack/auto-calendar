@@ -796,6 +796,7 @@ pub fn build_display_events(active bool, evs List<CalEvent>, today_str str, toda
                 first_ref_query: extract_first_ref_query(e.refs_json),
                 status: e.status,
                 is_done: e.status == "done",
+                tz_id: e.tz_id,
                 day_date: dpart,
                 time_range: event_range_label(e.all_day, e.start, e.end, e.start_ymd, e.end_ymd),
                 is_today: dpart == today_str,

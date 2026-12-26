@@ -47,6 +47,7 @@ pub type CalEvent = {
     source_entity_id: str
     status: str
     exdates: str
+    tz_id: str
 }
 
 pub type CalPreferences = {
@@ -170,6 +171,65 @@ pub type CalReminderDismissResult = {
     err_code: str
     key: str
     dismissed: bool
+}
+
+/// CALENDAR-008 (v0.5.0): Remote ICS subscription entry
+pub type CalSubscription = {
+    id: str
+    name: str
+    url: str
+    category: str
+    layer_id: str
+    last_sync_at: str
+    last_status: str
+    last_err: str
+    event_count: int
+    enabled: bool
+}
+
+pub type CalSubscriptionsResult = {
+    ok: bool
+    err_code: str
+    count: int
+    items: []CalSubscription
+}
+
+pub type CalSubscriptionSyncResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    id: str
+    layer_id: str
+    added: int
+    updated: int
+    removed: int
+    total: int
+    rev: int
+}
+
+/// CALENDAR-008 (v0.5.0): Offline IANA timezone + DST conversion result
+pub type CalTzConvertResult = {
+    ok: bool
+    err_code: str
+    from_tz: str
+    to_tz: str
+    input_dt: str
+    converted_dt: str
+    from_offset_min: int
+    to_offset_min: int
+    from_dst: bool
+    to_dst: bool
+    in_dst_gap: bool
+}
+
+/// CALENDAR-008 (v0.5.0): Store compaction & index rebuild result
+pub type CalCompactResult = {
+    ok: bool
+    err_code: str
+    rev: int
+    live_events: int
+    pruned_files: int
+    index_rebuilt: bool
 }
 
 pub type IcsResult = {
@@ -455,6 +515,56 @@ pub fn reminders_due(window_min int) CalRemindersResult {
 #[api(method = "POST", path = "/api/v1/reminders/dismiss")]
 pub fn reminder_dismiss(reminder_key str) CalReminderDismissResult {
     return db.reminder_dismiss(reminder_key)
+}
+
+// ═══════════════════════════════════════════════════════════
+// CALENDAR-008 (v0.5.0): Remote .ics subscriptions, IANA TZ/DST
+// conversion, and high-scale store compaction
+// ═══════════════════════════════════════════════════════════
+
+/// List configured remote .ics subscriptions.
+#[api(method = "GET", path = "/api/v1/subscriptions")]
+pub fn subscriptions_list() CalSubscriptionsResult {
+    return db.subscriptions_list()
+}
+
+/// Add a remote .ics subscription feed (maps to layer:sub:<id>).
+#[api(method = "POST", path = "/api/v1/subscriptions/add")]
+pub fn subscription_add(name str, url str, category str) CalSubscriptionsResult {
+    return db.subscription_add(name, url, category)
+}
+
+/// Delete a remote .ics subscription and purge its projected events.
+#[api(method = "POST", path = "/api/v1/subscriptions/delete")]
+pub fn subscription_delete(id str) CalSubscriptionsResult {
+    return db.subscription_delete(id)
+}
+
+/// Fetch remote .ics feed over HTTP/HTTPS and idempotently diff-sync into layer:sub:<id>.
+#[api(method = "POST", path = "/api/v1/subscriptions/sync")]
+pub fn subscription_sync(id str) CalSubscriptionSyncResult {
+    var url str = db.subscription_fetch_url(id)
+    if url == "" {
+        return db.subscription_apply_ics(id, 0, "")
+    }
+    var body str = http.get(url).body()
+    var sc int = 200
+    if body == "" {
+        sc = 0
+    }
+    return db.subscription_apply_ics(id, sc, body)
+}
+
+/// Offline IANA timezone & DST conversion (plus spring-forward DST gap check).
+#[api(method = "GET", path = "/api/v1/tz/convert")]
+pub fn tz_convert(dt str, from_tz str, to_tz str) CalTzConvertResult {
+    return db.tz_convert(dt, from_tz, to_tz)
+}
+
+/// Compact superseded event revision files and rebuild manifest-synced index-v1.json.
+#[api(method = "POST", path = "/api/v1/store/compact")]
+pub fn store_compact() CalCompactResult {
+    return db.store_compact()
 }
 
 /// Export all persisted events to RFC 5545 iCalendar (.ics) text.

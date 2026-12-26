@@ -32,6 +32,11 @@ use api: CalYearSummary
 use api: CalDueReminder
 use api: CalRemindersResult
 use api: CalReminderDismissResult
+use api: CalSubscription
+use api: CalSubscriptionsResult
+use api: CalSubscriptionSyncResult
+use api: CalTzConvertResult
+use api: CalCompactResult
 use api: EventResult
 use api: EventsList
 use api: NowInfo
@@ -233,6 +238,7 @@ fn empty_event() CalEvent {
         source_entity_id: "",
         status: "planned",
         exdates: "",
+        tz_id: "",
     }
     return r
 }
@@ -287,6 +293,7 @@ fn cal_event_of(doc str) CalEvent {
         st = "planned"
     }
     var ex str = json.as_string(json.get(it, "exdates"))
+    var tz str = json.as_string(json.get(it, "tz_id"))
     var r CalEvent = CalEvent {
         id: json.as_string(json.get(it, "id")),
         title: json.as_string(json.get(it, "title")),
@@ -314,6 +321,7 @@ fn cal_event_of(doc str) CalEvent {
         source_entity_id: seid,
         status: st,
         exdates: ex,
+        tz_id: tz,
     }
     return r
 }
@@ -364,10 +372,14 @@ fn event_create_hub_internal(title str, start str, end str, notes str, all_day b
     return event_create_v4_internal(title, start, end, notes, all_day, category, location, recurrence, recurrence_until, reminder_min, kind, layer_id, origin_year, refs_json, source_app, source_entity_id, status, "")
 }
 
-/// Internal v0.4.0 event creation with explicit source_app, source_entity_id & exdates.
+fn event_create_v4_internal(title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, source_app str, source_entity_id str, status str, exdates str) EventResult {
+    return event_create_v5_internal(title, start, end, notes, all_day, category, location, recurrence, recurrence_until, reminder_min, kind, layer_id, origin_year, refs_json, source_app, source_entity_id, status, exdates, "")
+}
+
+/// Internal v0.5.0 event creation with explicit source_app, source_entity_id, exdates & tz_id.
 /// Commit order (recovery-decision §4.2): ① event file → ② identity
 /// watermark (credential commit point) → ③ manifest (visibility).
-fn event_create_v4_internal(title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, source_app str, source_entity_id str, status str, exdates str) EventResult {
+fn event_create_v5_internal(title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, source_app str, source_entity_id str, status str, exdates str, tz_id str) EventResult {
     var state str = recover_state()
     if state == "unproven" {
         return event_err("recovery_unproven", 0)
@@ -455,7 +467,7 @@ fn event_create_v4_internal(title str, start str, end str, notes str, all_day bo
     var id str = "ev-" + json.encode(seq)
     var rev_new int = rev_old + 1
     var clock = now()
-    var doc str = repository.event_doc_v4_json(id, title, start, end, notes, clock.offset_min, clock.epoch_ms, all_day, cat, location, recurrence, recurrence_until, rem, kd, lid, oy, refs_json, sapp, source_entity_id, st, exdates)
+    var doc str = repository.event_doc_v5_json(id, title, start, end, notes, clock.offset_min, clock.epoch_ms, all_day, cat, location, recurrence, recurrence_until, rem, kd, lid, oy, refs_json, sapp, source_entity_id, st, exdates, tz_id)
     var wrote bool = repository.event_write(id, rev_new, doc)
     if !wrote {
         return event_err("storage_unwritable", rev_old)
@@ -573,7 +585,7 @@ pub fn event_update_rich(id str, expected_rev int, title str, start str, end str
     }
     var old = cal_event_of(doc_old)
     var rev_new int = rev_old + 1
-    var doc str = repository.event_doc_v4_json(id, title, start, end, notes, old.created_offset_min, old.created_epoch_ms, all_day, cat, location, recurrence, recurrence_until, reminder_min, old.kind, old.layer_id, old.origin_year, old.refs_json, old.source_app, old.source_entity_id, old.status, old.exdates)
+    var doc str = repository.event_doc_v5_json(id, title, start, end, notes, old.created_offset_min, old.created_epoch_ms, all_day, cat, location, recurrence, recurrence_until, reminder_min, old.kind, old.layer_id, old.origin_year, old.refs_json, old.source_app, old.source_entity_id, old.status, old.exdates, old.tz_id)
     var wrote bool = repository.event_write(id, rev_new, doc)
     if !wrote {
         return event_err("storage_unwritable", rev_old)
@@ -599,6 +611,10 @@ pub fn event_update_rich(id str, expected_rev int, title str, start str, end str
 
 /// POST /api/v1/events/update-hub — CALENDAR-006 full Time-Hub update with expected_rev.
 pub fn event_update_hub(id str, expected_rev int, title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, status str) EventResult {
+    return event_update_v5_internal(id, expected_rev, title, start, end, notes, all_day, category, location, recurrence, recurrence_until, reminder_min, kind, layer_id, origin_year, refs_json, status, "__KEEP__", "__KEEP__")
+}
+
+fn event_update_v5_internal(id str, expected_rev int, title str, start str, end str, notes str, all_day bool, category str, location str, recurrence str, recurrence_until str, reminder_min int, kind str, layer_id str, origin_year int, refs_json str, status str, exdates_ov str, tz_id_ov str) EventResult {
     var state str = recover_state()
     if state == "unproven" {
         return event_err("recovery_unproven", 0)
@@ -691,8 +707,16 @@ pub fn event_update_hub(id str, expected_rev int, title str, start str, end str,
         return event_err("not_found", rev_old)
     }
     var old = cal_event_of(doc_old)
+    var eff_ex str = old.exdates
+    if exdates_ov != "__KEEP__" {
+        eff_ex = exdates_ov
+    }
+    var eff_tz str = old.tz_id
+    if tz_id_ov != "__KEEP__" {
+        eff_tz = tz_id_ov
+    }
     var rev_new int = rev_old + 1
-    var doc str = repository.event_doc_v4_json(id, title, start, end, notes, old.created_offset_min, old.created_epoch_ms, all_day, cat, location, recurrence, recurrence_until, reminder_min, kd, lid, oy, refs_json, old.source_app, old.source_entity_id, st, old.exdates)
+    var doc str = repository.event_doc_v5_json(id, title, start, end, notes, old.created_offset_min, old.created_epoch_ms, all_day, cat, location, recurrence, recurrence_until, reminder_min, kd, lid, oy, refs_json, old.source_app, old.source_entity_id, st, eff_ex, eff_tz)
     var wrote bool = repository.event_write(id, rev_new, doc)
     if !wrote {
         return event_err("storage_unwritable", rev_old)
@@ -829,6 +853,7 @@ fn make_occurrence(ev CalEvent, occ_start_ymd int, occ_end_ymd int, st_time str,
         source_entity_id: ev.source_entity_id,
         status: ev.status,
         exdates: ev.exdates,
+        tz_id: ev.tz_id,
     }
     return r
 }
@@ -962,6 +987,39 @@ fn expand_event_range(ev CalEvent, from_date str, to_date str) List<CalEvent> {
     return out
 }
 
+/// Fast index-backed event reader for state=="ok": uses manifest-rev synced
+/// store/index-v1.json when fresh, otherwise rebuilds it lazily from event files.
+fn load_indexed_events(man str) str {
+    var rev int = repository.manifest_rev(man)
+    var cached str = repository.index_load_if_fresh(rev)
+    if cached != "" {
+        return cached
+    }
+    var entries str = repository.manifest_entries(man)
+    var cnt int = repository.entries_count(entries)
+    var items_js str = "["
+    var first bool = true
+    var corrupt int = 0
+    var i int = 0
+    while i < cnt {
+        var ef str = repository.entry_file(entries, i)
+        var doc str = repository.event_read(ef)
+        if doc == "" {
+            corrupt = corrupt + 1
+        } else {
+            if !first {
+                items_js = items_js + ","
+            }
+            items_js = items_js + doc
+            first = false
+        }
+        i = i + 1
+    }
+    items_js = items_js + "]"
+    var _saved bool = repository.index_store(rev, corrupt, items_js)
+    return "{\"schema_version\":1,\"rev\":" + json.encode(rev) + ",\"corrupt\":" + json.encode(corrupt) + ",\"items\":" + items_js + "}"
+}
+
 /// GET /api/v1/events?from_date&to_date — events (and expanded recurring
 /// occurrences) intersecting the inclusive range.
 pub fn events_list(from_date str, to_date str) EventsList {
@@ -1019,24 +1077,21 @@ pub fn events_list(from_date str, to_date str) EventsList {
         var r5 EventsList = EventsList { ok: false, err_code: "invalid_request", rev: rev5, count: 0, corrupt_count: 0, recovery_state: "ok", generation: gen5, events: none }
         return r5
     }
-    var entries2 str = repository.manifest_entries(man)
-    var cnt int = repository.entries_count(entries2)
+    var idx_raw str = load_indexed_events(man)
+    var idx_doc = json.parse(idx_raw)
+    var idx_items = json.get(idx_doc, "items")
+    var cnt int = json.len(idx_items)
+    var corrupt2 int = json.as_int(json.get(idx_doc, "corrupt"))
     var out List<CalEvent> = List<CalEvent>.new([])
-    var corrupt2 int = 0
     var i int = 0
     while i < cnt {
-        var ef2 str = repository.entry_file(entries2, i)
-        var doc str = repository.event_read(ef2)
-        if doc == "" {
-            corrupt2 = corrupt2 + 1
-        } else {
-            var ev = cal_event_of(doc)
-            var occs List<CalEvent> = expand_event_range(ev, from_date, to_date)
-            var j int = 0
-            while j < occs.len() {
-                out.push(occs[j])
-                j = j + 1
-            }
+        var doc str = json.encode(json.get_at(idx_items, i))
+        var ev = cal_event_of(doc)
+        var occs List<CalEvent> = expand_event_range(ev, from_date, to_date)
+        var j int = 0
+        while j < occs.len() {
+            out.push(occs[j])
+            j = j + 1
         }
         i = i + 1
     }
@@ -1052,11 +1107,11 @@ pub fn events_search(query str, category str) EventsList {
     var q str = query.trim().lower()
     var cat_f str = category.trim()
     var state str = recover_state()
-    var entries str = "[]"
     var rev int = 0
     var gen str = ""
     var rstate str = state
     var corrupt int = 0
+    var out List<CalEvent> = List<CalEvent>.new([])
     if state == "unproven" {
         var scan str = unproven_view()
         if scan == "" {
@@ -1064,9 +1119,26 @@ pub fn events_search(query str, category str) EventsList {
             return r0
         }
         var sv = json.parse(scan)
-        entries = json.encode(json.get(sv, "entries"))
+        var entries str = json.encode(json.get(sv, "entries"))
         rev = json.as_int(json.get(sv, "max_rev"))
         corrupt = json.as_int(json.get(sv, "corrupt"))
+        var cnt0 int = repository.entries_count(entries)
+        var i0 int = 0
+        while i0 < cnt0 {
+            var ef str = repository.entry_file(entries, i0)
+            var doc0 str = repository.event_read(ef)
+            if doc0 == "" {
+                corrupt = corrupt + 1
+            } else {
+                var ev0 = cal_event_of(doc0)
+                var cat_ok0 bool = cat_f == "" || ev0.category == cat_f
+                var q_ok0 bool = q == "" || ev0.title.lower().contains(q) || ev0.notes.lower().contains(q) || ev0.location.lower().contains(q)
+                if cat_ok0 && q_ok0 {
+                    out.push(ev0)
+                }
+            }
+            i0 = i0 + 1
+        }
     } else {
         var man str = repository.manifest_load()
         if state == "" || man == "" {
@@ -1074,28 +1146,25 @@ pub fn events_search(query str, category str) EventsList {
             return r1
         }
         var ident str = repository.identity_load()
-        entries = repository.manifest_entries(man)
         rev = repository.manifest_rev(man)
         gen = repository.identity_generation(ident)
         rstate = "ok"
-    }
-    var out List<CalEvent> = List<CalEvent>.new([])
-    var cnt int = repository.entries_count(entries)
-    var i int = 0
-    while i < cnt {
-        var ef str = repository.entry_file(entries, i)
-        var doc str = repository.event_read(ef)
-        if doc == "" {
-            corrupt = corrupt + 1
-        } else {
+        var idx_raw str = load_indexed_events(man)
+        var idx_doc = json.parse(idx_raw)
+        var idx_items = json.get(idx_doc, "items")
+        corrupt = json.as_int(json.get(idx_doc, "corrupt"))
+        var cnt int = json.len(idx_items)
+        var i int = 0
+        while i < cnt {
+            var doc str = json.encode(json.get_at(idx_items, i))
             var ev = cal_event_of(doc)
             var cat_ok bool = cat_f == "" || ev.category == cat_f
             var q_ok bool = q == "" || ev.title.lower().contains(q) || ev.notes.lower().contains(q) || ev.location.lower().contains(q)
             if cat_ok && q_ok {
                 out.push(ev)
             }
+            i = i + 1
         }
-        i = i + 1
     }
     var r2 EventsList = EventsList { ok: true, err_code: "", rev: rev, count: out.len(), corrupt_count: corrupt, recovery_state: rstate, generation: gen, events: out }
     return r2
@@ -1193,6 +1262,9 @@ pub fn export_ics() IcsResult {
             out = out + "DTSTART;VALUE=DATE:" + repository.wall_to_ics_date(ev.start) + "\r\n"
             var next_end_ymd int = repository.add_days_ymd(ev.end_ymd, 1)
             out = out + "DTEND;VALUE=DATE:" + repository.wall_to_ics_date(repository.ymd_to_str(next_end_ymd)) + "\r\n"
+        } else if ev.tz_id != "" {
+            out = out + "DTSTART;TZID=" + ev.tz_id + ":" + repository.wall_to_ics_dt(ev.start) + "\r\n"
+            out = out + "DTEND;TZID=" + ev.tz_id + ":" + repository.wall_to_ics_dt(ev.end) + "\r\n"
         } else {
             out = out + "DTSTART:" + repository.wall_to_ics_dt(ev.start) + "\r\n"
             out = out + "DTEND:" + repository.wall_to_ics_dt(ev.end) + "\r\n"
@@ -1295,9 +1367,12 @@ pub fn import_ics(ics_text str) IcsImportResult {
     var end str = ""
     var notes str = ""
     var loc str = ""
+    var clock_i = now()
+    var host_off int = clock_i.offset_min
     var cat str = "work"
     var rec str = ""
     var exd str = ""
+    var tzid str = ""
     var all_day bool = false
     var imported int = 0
     var skipped int = 0
@@ -1316,6 +1391,7 @@ pub fn import_ics(ics_text str) IcsImportResult {
             cat = "work"
             rec = ""
             exd = ""
+            tzid = ""
             all_day = false
         } else if ln == "BEGIN:VALARM" {
             in_alarm = true
@@ -1332,7 +1408,7 @@ pub fn import_ics(ics_text str) IcsImportResult {
                     end = repository.ymd_to_str(next_ymd) + " " + repository.event_time_part(start)
                 }
             }
-            var cr = event_create_v4_internal(title, start, end, notes, all_day, cat, loc, rec, "", -1, "event", "local", 0, "[]", "016-calendar", "", "planned", exd)
+            var cr = event_create_v5_internal(title, start, end, notes, all_day, cat, loc, rec, "", -1, "event", "local", 0, "[]", "016-calendar", "", "planned", exd, tzid)
             if cr.ok {
                 imported = imported + 1
                 last_rev = cr.rev
@@ -1372,13 +1448,23 @@ pub fn import_ics(ics_text str) IcsImportResult {
                 }
             } else if ln.starts_with("DTSTART") {
                 var v0 str = ics_line_value(ln)
+                var tz0 str = repository.ics_extract_tzid(ln)
+                if tz0 != "" {
+                    tzid = tz0
+                } else if v0.ends_with("Z") || v0.ends_with("z") {
+                    tzid = "UTC"
+                }
                 if ln.contains("VALUE=DATE") || v0.len() == 8 {
                     all_day = true
                 }
-                start = repository.ics_value_to_wall(v0, false)
+                start = repository.ics_tz_value_to_local(v0, tz0, host_off, false)
             } else if ln.starts_with("DTEND") {
                 var v1 str = ics_line_value(ln)
-                end = repository.ics_value_to_wall(v1, all_day)
+                var tz1 str = repository.ics_extract_tzid(ln)
+                if tz1 == "" {
+                    tz1 = tzid
+                }
+                end = repository.ics_tz_value_to_local(v1, tz1, host_off, all_day)
             }
         }
         i = i + 1
@@ -1826,6 +1912,9 @@ fn layer_display_label(lid str) str {
     if lid == "layer:notes" {
         return "AutoNotes 笔记"
     }
+    if lid.starts_with("layer:sub:") {
+        return "订阅日历"
+    }
     return lid
 }
 
@@ -2178,7 +2267,7 @@ pub fn event_skip_occurrence(id str, expected_rev int, occurrence_date str) Even
     }
     var new_ex str = repository.exdates_add(old.exdates, occurrence_date)
     var rev_new int = rev_old + 1
-    var doc str = repository.event_doc_v4_json(id, old.title, old.start, old.end, old.notes, old.created_offset_min, old.created_epoch_ms, old.all_day, old.category, old.location, old.recurrence, old.recurrence_until, old.reminder_min, old.kind, old.layer_id, old.origin_year, old.refs_json, old.source_app, old.source_entity_id, old.status, new_ex)
+    var doc str = repository.event_doc_v5_json(id, old.title, old.start, old.end, old.notes, old.created_offset_min, old.created_epoch_ms, old.all_day, old.category, old.location, old.recurrence, old.recurrence_until, old.reminder_min, old.kind, old.layer_id, old.origin_year, old.refs_json, old.source_app, old.source_entity_id, old.status, new_ex, old.tz_id)
     var wrote bool = repository.event_write(id, rev_new, doc)
     if !wrote {
         return event_err("storage_unwritable", rev_old)
@@ -2505,4 +2594,485 @@ pub fn fp_due_reminders(cred str, interface_version str, scope str, window_min i
         return denied
     }
     return reminders_due(window_min)
+}
+
+// ═══════════════════════════════════════════════════════════
+// CALENDAR-008 (v0.5.0): Remote ICS subscriptions, IANA TZ/DST
+// conversion, and safe store compaction
+// ═══════════════════════════════════════════════════════════
+
+fn parse_subscriptions_list(raw str) List<CalSubscription> {
+    var out List<CalSubscription> = List<CalSubscription>.new([])
+    var arr = json.parse(raw)
+    var n int = json.len(arr)
+    var i int = 0
+    while i < n {
+        var it = json.get_at(arr, i)
+        var en_s str = json.encode(json.get(it, "enabled"))
+        var sub CalSubscription = CalSubscription {
+            id: json.as_string(json.get(it, "id")),
+            name: json.as_string(json.get(it, "name")),
+            url: json.as_string(json.get(it, "url")),
+            category: json.as_string(json.get(it, "category")),
+            layer_id: json.as_string(json.get(it, "layer_id")),
+            last_sync_at: json.as_string(json.get(it, "last_sync_at")),
+            last_status: json.as_string(json.get(it, "last_status")),
+            last_err: json.as_string(json.get(it, "last_err")),
+            event_count: json.as_int(json.get(it, "event_count")),
+            enabled: en_s != "false",
+        }
+        out.push(sub)
+        i = i + 1
+    }
+    return out
+}
+
+pub fn subscriptions_list() CalSubscriptionsResult {
+    var raw str = repository.subscriptions_load()
+    var items List<CalSubscription> = parse_subscriptions_list(raw)
+    var r CalSubscriptionsResult = CalSubscriptionsResult { ok: true, err_code: "", count: items.len(), items: items }
+    return r
+}
+
+pub fn subscription_add(name str, url str, category str) CalSubscriptionsResult {
+    var empty List<CalSubscription> = List<CalSubscription>.new([])
+    var nm str = name.trim()
+    var u str = url.trim()
+    if nm == "" || nm.len() > 120 {
+        var e1 CalSubscriptionsResult = CalSubscriptionsResult { ok: false, err_code: "invalid_name", count: 0, items: empty }
+        return e1
+    }
+    if !repository.valid_sub_url(u) {
+        var e2 CalSubscriptionsResult = CalSubscriptionsResult { ok: false, err_code: "invalid_url", count: 0, items: empty }
+        return e2
+    }
+    var cat str = category.trim()
+    if !repository.valid_category(cat) {
+        cat = "work"
+    }
+    var raw str = repository.subscriptions_load()
+    var arr = json.parse(raw)
+    var n int = json.len(arr)
+    var seq int = n + 1
+    var sid str = "sub-" + json.encode(seq)
+    var unique bool = false
+    while !unique {
+        unique = true
+        var i int = 0
+        while i < n {
+            if json.as_string(json.get(json.get_at(arr, i), "id")) == sid {
+                seq = seq + 1
+                sid = "sub-" + json.encode(seq)
+                unique = false
+                break
+            }
+            i = i + 1
+        }
+    }
+    var lid str = "layer:sub:" + sid
+    var rec str = repository.sub_record_json(sid, nm, u, cat, lid, "", "pending", "", 0, true)
+    var next_arr str = repository.array_append(raw, rec)
+    if !repository.subscriptions_save(next_arr) {
+        var e3 CalSubscriptionsResult = CalSubscriptionsResult { ok: false, err_code: "storage_unwritable", count: 0, items: empty }
+        return e3
+    }
+    var items List<CalSubscription> = parse_subscriptions_list(next_arr)
+    var r CalSubscriptionsResult = CalSubscriptionsResult { ok: true, err_code: "", count: items.len(), items: items }
+    return r
+}
+
+pub fn subscription_delete(id str) CalSubscriptionsResult {
+    var empty List<CalSubscription> = List<CalSubscription>.new([])
+    var state str = recover_state()
+    if state == "unproven" {
+        var e0 CalSubscriptionsResult = CalSubscriptionsResult { ok: false, err_code: "recovery_unproven", count: 0, items: empty }
+        return e0
+    }
+    var raw str = repository.subscriptions_load()
+    var arr = json.parse(raw)
+    var n int = json.len(arr)
+    var found int = -1
+    var lid str = ""
+    var i int = 0
+    while i < n {
+        var it = json.get_at(arr, i)
+        if json.as_string(json.get(it, "id")) == id {
+            found = i
+            lid = json.as_string(json.get(it, "layer_id"))
+            break
+        }
+        i = i + 1
+    }
+    if found < 0 {
+        var e1 CalSubscriptionsResult = CalSubscriptionsResult { ok: false, err_code: "not_found", count: 0, items: empty }
+        return e1
+    }
+    // Remove all projected events belonging to this subscription layer
+    if lid != "" {
+        var all = events_search("", "")
+        if all.ok {
+            var cur_rev int = all.rev
+            var k int = 0
+            while k < all.events.len() {
+                if all.events[k].layer_id == lid {
+                    var dr = event_delete(all.events[k].id, cur_rev)
+                    if dr.ok {
+                        cur_rev = dr.rev
+                    }
+                }
+                k = k + 1
+            }
+        }
+    }
+    var next_arr str = repository.array_without(raw, found)
+    if !repository.subscriptions_save(next_arr) {
+        var e2 CalSubscriptionsResult = CalSubscriptionsResult { ok: false, err_code: "storage_unwritable", count: 0, items: empty }
+        return e2
+    }
+    var items List<CalSubscription> = parse_subscriptions_list(next_arr)
+    var r CalSubscriptionsResult = CalSubscriptionsResult { ok: true, err_code: "", count: items.len(), items: items }
+    return r
+}
+
+pub fn subscription_fetch_url(id str) str {
+    var raw str = repository.subscriptions_load()
+    var arr = json.parse(raw)
+    var n int = json.len(arr)
+    var i int = 0
+    while i < n {
+        var it = json.get_at(arr, i)
+        if json.as_string(json.get(it, "id")) == id {
+            return json.as_string(json.get(it, "url"))
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+fn sub_sync_err(code str, detail str, id str, lid str) CalSubscriptionSyncResult {
+    var r CalSubscriptionSyncResult = CalSubscriptionSyncResult {
+        ok: false, err_code: code, err_detail: detail,
+        id: id, layer_id: lid, added: 0, updated: 0, removed: 0, total: 0, rev: 0,
+    }
+    return r
+}
+
+pub fn subscription_apply_ics(id str, status_code int, ics_text str) CalSubscriptionSyncResult {
+    var state str = recover_state()
+    if state == "unproven" {
+        return sub_sync_err("recovery_unproven", "calendar store is in read-only unproven recovery state", id, "")
+    }
+    var raw str = repository.subscriptions_load()
+    var arr = json.parse(raw)
+    var n int = json.len(arr)
+    var idx int = -1
+    var sub_name str = ""
+    var sub_url str = ""
+    var sub_cat str = "work"
+    var sub_lid str = ""
+    var i int = 0
+    while i < n {
+        var it = json.get_at(arr, i)
+        if json.as_string(json.get(it, "id")) == id {
+            idx = i
+            sub_name = json.as_string(json.get(it, "name"))
+            sub_url = json.as_string(json.get(it, "url"))
+            sub_cat = json.as_string(json.get(it, "category"))
+            sub_lid = json.as_string(json.get(it, "layer_id"))
+            break
+        }
+        i = i + 1
+    }
+    if idx < 0 {
+        return sub_sync_err("not_found", "subscription not found", id, "")
+    }
+    var clock = now()
+    var now_dt str = clock.date + " " + clock.time
+    var host_off int = clock.offset_min
+    if status_code < 200 || status_code >= 300 || !ics_text.contains("BEGIN:VCALENDAR") {
+        var err_m str = "HTTP " + json.encode(status_code)
+        if status_code == 0 {
+            err_m = "unreachable"
+        } else if !ics_text.contains("BEGIN:VCALENDAR") {
+            err_m = "invalid_ics"
+        }
+        var fail_rec str = repository.sub_record_json(id, sub_name, sub_url, sub_cat, sub_lid, now_dt, "error", err_m, 0, true)
+        var _s0 bool = repository.subscriptions_save(repository.array_with(raw, idx, fail_rec))
+        return sub_sync_err("sync_failed", err_m, id, sub_lid)
+    }
+
+    var man str = repository.manifest_load()
+    var cur_rev int = repository.manifest_rev(man)
+    var norm str = ics_text.replace("\r\n", "\n").replace("\r", "\n")
+    var lines = norm.split("\n")
+    var seen_uids List<str> = List<str>.new([])
+    var added int = 0
+    var updated int = 0
+    var total int = 0
+    var in_ev bool = false
+    var in_alarm bool = false
+    var uid str = ""
+    var title str = ""
+    var start str = ""
+    var end str = ""
+    var notes str = ""
+    var loc str = ""
+    var cat str = sub_cat
+    var rec str = ""
+    var exd str = ""
+    var tzid str = ""
+    var all_day bool = false
+    var synth_seq int = 0
+    var li int = 0
+    while li < lines.len() {
+        var ln str = lines[li].trim()
+        if ln == "BEGIN:VEVENT" {
+            in_ev = true
+            in_alarm = false
+            uid = ""
+            title = ""
+            start = ""
+            end = ""
+            notes = ""
+            loc = ""
+            cat = sub_cat
+            rec = ""
+            exd = ""
+            tzid = ""
+            all_day = false
+        } else if ln == "BEGIN:VALARM" {
+            in_alarm = true
+        } else if ln == "END:VALARM" {
+            in_alarm = false
+        } else if ln == "END:VEVENT" && in_ev {
+            in_ev = false
+            if start != "" && end == "" {
+                if all_day {
+                    end = repository.event_date_part(start) + " 23:59"
+                } else {
+                    var s_ymd int = repository.date_ymd_at(start, 0)
+                    var next_ymd int = repository.add_days_ymd(s_ymd, 1)
+                    end = repository.ymd_to_str(next_ymd) + " " + repository.event_time_part(start)
+                }
+            }
+            if title != "" && start != "" && end != "" {
+                if uid == "" {
+                    synth_seq = synth_seq + 1
+                    uid = "auto-uid-" + json.encode(synth_seq) + "-" + start
+                }
+                seen_uids.push(uid)
+                var existing = find_layer_entity(sub_lid, uid)
+                if existing.id != "" {
+                    total = total + 1
+                    if existing.title != title || existing.start != start || existing.end != end || existing.notes != notes || existing.location != loc || existing.recurrence != rec || existing.exdates != exd || existing.tz_id != tzid {
+                        var ur = event_update_v5_internal(existing.id, cur_rev, title, start, end, notes, all_day, cat, loc, rec, "", -1, "event", sub_lid, 0, "[]", "planned", exd, tzid)
+                        if ur.ok {
+                            cur_rev = ur.rev
+                            updated = updated + 1
+                        }
+                    }
+                } else {
+                    var cr = event_create_v5_internal(title, start, end, notes, all_day, cat, loc, rec, "", -1, "event", sub_lid, 0, "[]", "ics-subscription", uid, "planned", exd, tzid)
+                    if cr.ok {
+                        cur_rev = cr.rev
+                        added = added + 1
+                        total = total + 1
+                    }
+                }
+            }
+        } else if in_ev && !in_alarm {
+            if ln.starts_with("UID") {
+                uid = ics_line_value(ln)
+            } else if ln.starts_with("SUMMARY") {
+                title = repository.ics_unescape(ics_line_value(ln))
+            } else if ln.starts_with("DESCRIPTION") {
+                notes = repository.ics_unescape(ics_line_value(ln))
+            } else if ln.starts_with("LOCATION") {
+                loc = repository.ics_unescape(ics_line_value(ln))
+            } else if ln.starts_with("CATEGORIES") {
+                var c0 str = ics_line_value(ln).lower()
+                if repository.valid_category(c0) {
+                    cat = c0
+                }
+            } else if ln.starts_with("RRULE") {
+                rec = parse_ics_rrule(ics_line_value(ln))
+            } else if ln.starts_with("EXDATE") {
+                var parsed_ex str = repository.parse_ics_exdates(ics_line_value(ln))
+                if parsed_ex != "" {
+                    var ep = parsed_ex.split(",")
+                    var ek int = 0
+                    while ek < ep.len() {
+                        exd = repository.exdates_add(exd, ep[ek])
+                        ek = ek + 1
+                    }
+                }
+            } else if ln.starts_with("DTSTART") {
+                var v0 str = ics_line_value(ln)
+                var tz0 str = repository.ics_extract_tzid(ln)
+                if tz0 != "" {
+                    tzid = tz0
+                } else if v0.ends_with("Z") || v0.ends_with("z") {
+                    tzid = "UTC"
+                }
+                if ln.contains("VALUE=DATE") || v0.len() == 8 {
+                    all_day = true
+                }
+                start = repository.ics_tz_value_to_local(v0, tz0, host_off, false)
+            } else if ln.starts_with("DTEND") {
+                var v1 str = ics_line_value(ln)
+                var tz1 str = repository.ics_extract_tzid(ln)
+                if tz1 == "" {
+                    tz1 = tzid
+                }
+                end = repository.ics_tz_value_to_local(v1, tz1, host_off, all_day)
+            }
+        }
+        li = li + 1
+    }
+
+    // Delete stale events in sub_lid no longer present in the remote feed
+    var removed int = 0
+    var all_now = events_search("", "")
+    if all_now.ok {
+        cur_rev = all_now.rev
+        var k int = 0
+        while k < all_now.events.len() {
+            var evk = all_now.events[k]
+            if evk.layer_id == sub_lid {
+                var still_there bool = false
+                var u_i int = 0
+                while u_i < seen_uids.len() {
+                    if seen_uids[u_i] == evk.source_entity_id {
+                        still_there = true
+                        break
+                    }
+                    u_i = u_i + 1
+                }
+                if !still_there {
+                    var dr = event_delete(evk.id, cur_rev)
+                    if dr.ok {
+                        cur_rev = dr.rev
+                        removed = removed + 1
+                    }
+                }
+            }
+            k = k + 1
+        }
+    }
+
+    var ok_rec str = repository.sub_record_json(id, sub_name, sub_url, sub_cat, sub_lid, now_dt, "ok", "", total, true)
+    var _s1 bool = repository.subscriptions_save(repository.array_with(raw, idx, ok_rec))
+    var res CalSubscriptionSyncResult = CalSubscriptionSyncResult {
+        ok: true,
+        err_code: "",
+        err_detail: "",
+        id: id,
+        layer_id: sub_lid,
+        added: added,
+        updated: updated,
+        removed: removed,
+        total: total,
+        rev: cur_rev,
+    }
+    return res
+}
+
+/// GET /api/v1/tz/convert — offline IANA timezone + DST conversion and gap detection.
+pub fn tz_convert(dt str, from_tz str, to_tz str) CalTzConvertResult {
+    var ftz str = from_tz.trim()
+    var ttz str = to_tz.trim()
+    if !repository.is_valid_datetime(dt) {
+        var e1 CalTzConvertResult = CalTzConvertResult {
+            ok: false, err_code: "invalid_datetime", from_tz: ftz, to_tz: ttz,
+            input_dt: dt, converted_dt: "", from_offset_min: 0, to_offset_min: 0,
+            from_dst: false, to_dst: false, in_dst_gap: false,
+        }
+        return e1
+    }
+    if !repository.valid_tz_id(ftz) || !repository.valid_tz_id(ttz) {
+        var e2 CalTzConvertResult = CalTzConvertResult {
+            ok: false, err_code: "unsupported_timezone", from_tz: ftz, to_tz: ttz,
+            input_dt: dt, converted_dt: "", from_offset_min: 0, to_offset_min: 0,
+            from_dst: false, to_dst: false, in_dst_gap: false,
+        }
+        return e2
+    }
+    var symd int = repository.date_ymd_at(dt, 0)
+    var y int = symd / 10000
+    var m int = symd / 100 % 100
+    var d int = symd % 100
+    var hh int = (dt.char_at(11) - 48) * 10 + (dt.char_at(12) - 48)
+    var mm int = (dt.char_at(14) - 48) * 10 + (dt.char_at(15) - 48)
+    var gap bool = repository.tz_is_dst_gap(ftz, y, m, d, hh, mm)
+    var f_dst bool = repository.tz_is_dst_local(ftz, y, m, d, hh, mm)
+    var f_off int = repository.tz_offset_min_local(ftz, y, m, d, hh, mm)
+    var ep int = repository.datetime_to_epoch_min(dt)
+    var utc_min int = ep - f_off
+    var t_off int = repository.tz_offset_min_utc(ttz, utc_min)
+    var out_dt str = repository.epoch_min_to_datetime(utc_min + t_off)
+    var oymd int = repository.date_ymd_at(out_dt, 0)
+    var ohh int = (out_dt.char_at(11) - 48) * 10 + (out_dt.char_at(12) - 48)
+    var omm int = (out_dt.char_at(14) - 48) * 10 + (out_dt.char_at(15) - 48)
+    var t_dst bool = repository.tz_is_dst_local(ttz, oymd / 10000, oymd / 100 % 100, oymd % 100, ohh, omm)
+    var res CalTzConvertResult = CalTzConvertResult {
+        ok: true,
+        err_code: "",
+        from_tz: ftz,
+        to_tz: ttz,
+        input_dt: dt,
+        converted_dt: out_dt,
+        from_offset_min: f_off,
+        to_offset_min: t_off,
+        from_dst: f_dst,
+        to_dst: t_dst,
+        in_dst_gap: gap,
+    }
+    return res
+}
+
+/// POST /api/v1/store/compact — prune superseded revision files & rebuild index-v1.json.
+pub fn store_compact() CalCompactResult {
+    var state str = recover_state()
+    if state == "unproven" {
+        var e0 CalCompactResult = CalCompactResult { ok: false, err_code: "recovery_unproven", rev: 0, live_events: 0, pruned_files: 0, index_rebuilt: false }
+        return e0
+    }
+    var man str = repository.manifest_load()
+    if state == "" || man == "" {
+        var e1 CalCompactResult = CalCompactResult { ok: false, err_code: "storage_unwritable", rev: 0, live_events: 0, pruned_files: 0, index_rebuilt: false }
+        return e1
+    }
+    var rev int = repository.manifest_rev(man)
+    var entries str = repository.manifest_entries(man)
+    var live int = repository.entries_count(entries)
+    var pruned int = repository.compact_prune_superseded(entries)
+    var items_js str = "["
+    var first bool = true
+    var corrupt int = 0
+    var i int = 0
+    while i < live {
+        var ef str = repository.entry_file(entries, i)
+        var doc str = repository.event_read(ef)
+        if doc == "" {
+            corrupt = corrupt + 1
+        } else {
+            if !first {
+                items_js = items_js + ","
+            }
+            items_js = items_js + doc
+            first = false
+        }
+        i = i + 1
+    }
+    items_js = items_js + "]"
+    var rebuilt bool = repository.index_store(rev, corrupt, items_js)
+    var r CalCompactResult = CalCompactResult {
+        ok: true,
+        err_code: "",
+        rev: rev,
+        live_events: live,
+        pruned_files: pruned,
+        index_rebuilt: rebuilt,
+    }
+    return r
 }
