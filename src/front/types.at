@@ -29,6 +29,17 @@ type CalPreferences {
     show_week_numbers bool
     dark_mode bool
     accent_color str
+    show_lunar bool
+    show_holidays_cn bool
+    show_almanac bool
+}
+
+type CalHolidaysYear {
+    ok bool
+    err_code str
+    year int
+    source str
+    rules str
 }
 
 type IcsResult {

@@ -1,0 +1,629 @@
+// lunar_util.at — CALENDAR-005 (v0.2.0) 离线农历、二十四节气、法定调休与中国老黄历运算核。
+//
+// 纯 AutoLang 确定性离线实现（零外部依赖、零网络、纯 32-bit 安全整数算术）：
+//   - 公历 ↔ 农历（1900–2100，201 年标准压缩码表，全 73,384 日往返精确）
+//   - 二十四节气（1900–2100，纯整数定气表，0 日误差）
+//   - 传统节日与公历节日（含除夕按腊月大小月精确判定）
+//   - 中国法定节假日与调休（休/班，内置 2025–2027，并支持外部年度覆盖串热更）
+//   - 经典中国老黄历（干支、生肖、五行纳音、建除十二神、黄黑道、宜忌、冲煞、吉神方位、彭祖百忌、十二时辰吉凶）
+
+fn l_idiv(a int, b int) int {
+    let r = a % b
+    var q = (a - r) / b
+    if r != 0 && ((r < 0) != (b < 0)) {
+        q = q - 1
+    }
+    return q
+}
+
+fn l_ymd_to_serial(yy int, mm int, dd int) int {
+    var y = yy
+    if mm <= 2 {
+        y = y - 1
+    }
+    let era = l_idiv(y, 400)
+    let yoe = y - era * 400
+    var mp = mm - 3
+    if mm <= 2 {
+        mp = mm + 9
+    }
+    let doy = l_idiv(153 * mp + 2, 5) + dd - 1
+    let doe = yoe * 365 + l_idiv(yoe, 4) - l_idiv(yoe, 100) + doy
+    return era * 146097 + doe - 719468
+}
+
+fn l_serial_to_ymd(serial int) int {
+    let z = serial + 719468
+    let era = l_idiv(z, 146097)
+    let doe = z - era * 146097
+    let yoe = l_idiv(doe - l_idiv(doe, 1460) + l_idiv(doe, 36524) - l_idiv(doe, 146096), 365)
+    var y = yoe + era * 400
+    let doy = doe - (365 * yoe + l_idiv(yoe, 4) - l_idiv(yoe, 100))
+    let mp = l_idiv(5 * doy + 2, 153)
+    let d = doy - l_idiv(153 * mp + 2, 5) + 1
+    var m = mp + 3
+    if mp >= 10 {
+        m = mp - 9
+    }
+    if m <= 2 {
+        y = y + 1
+    }
+    return y * 10000 + m * 100 + d
+}
+
+// 1900–2100 农历编码表（十进制整数，与经典 20-bit 码表一一等价）：
+//   info % 16          = 闰月（0 无闰月，1..12 闰该月）
+//   (info / 65536) % 2 = 闰月天数（1=30天，0=29天）
+//   (info / pow2[m]) % 2 = 农历第 m 月天数（1=30天，0=29天）
+fn lunar_code(ly int) int {
+    if ly < 1900 || ly > 2100 {
+        return 0
+    }
+    let tbl = [
+        19416, 19168, 42352, 21717, 53856, 55632, 91476, 22176, 39632, 21970,
+        19168, 42422, 42192, 53840, 119381, 46400, 54944, 44450, 38320, 84343,
+        18800, 42160, 46261, 27216, 27968, 109396, 11104, 38256, 21234, 18800,
+        25958, 54432, 59984, 28309, 23248, 11104, 100067, 37600, 116951, 51536,
+        54432, 120998, 46416, 22176, 107956, 9680, 37584, 53938, 43344, 46423,
+        27808, 46416, 86869, 19872, 42416, 83315, 21168, 43432, 59728, 27296,
+        44710, 43856, 19296, 43748, 42352, 21088, 62051, 55632, 23383, 22176,
+        38608, 19925, 19152, 42192, 54484, 53840, 54616, 46400, 46752, 103846,
+        38320, 18864, 43380, 42160, 45690, 27216, 27968, 44870, 43872, 38256,
+        19189, 18800, 25776, 29859, 59984, 27480, 21952, 43872, 38613, 37600,
+        51552, 55636, 54432, 55888, 30034, 22176, 43959, 9680, 37584, 51893,
+        43344, 46240, 47780, 44368, 21977, 19360, 42416, 86390, 21168, 43312,
+        31060, 27296, 44368, 23378, 19296, 42726, 42208, 53856, 60005, 54576,
+        23200, 30371, 38608, 19195, 19152, 42192, 118966, 53840, 54560, 56645,
+        46496, 22224, 21938, 18864, 42359, 42160, 43600, 111189, 27936, 44448,
+        84835, 37744, 18936, 18800, 25776, 92326, 59984, 27424, 108228, 43744,
+        41696, 53987, 51552, 54615, 54432, 55888, 23893, 22176, 42704, 21972,
+        21200, 43448, 43344, 46240, 46758, 44368, 21920, 43940, 42416, 21168,
+        45683, 26928, 29495, 27296, 44368, 84821, 19296, 42352, 21732, 53600,
+        59752, 54560, 55968, 92838, 22224, 19168, 43476, 41680, 53584, 62034,
+        54560
+    ]
+    return tbl[ly - 1900]
+}
+
+pub fn lunar_leap_month(ly int) int {
+    return lunar_code(ly) % 16
+}
+
+pub fn lunar_leap_days(ly int) int {
+    if lunar_leap_month(ly) == 0 {
+        return 0
+    }
+    if l_idiv(lunar_code(ly), 65536) % 2 == 1 {
+        return 30
+    }
+    return 29
+}
+
+pub fn lunar_month_days(ly int, lm int) int {
+    if lm < 1 || lm > 12 {
+        return 29
+    }
+    let pows = [32768, 16384, 8192, 4096, 2048, 1024, 512, 256, 128, 64, 32, 16]
+    let p = pows[lm - 1]
+    if l_idiv(lunar_code(ly), p) % 2 == 1 {
+        return 30
+    }
+    return 29
+}
+
+fn lunar_year_days(ly int) int {
+    let info = lunar_code(ly)
+    var total = 348
+    var rem = l_idiv(info, 16)
+    var i = 0
+    while i < 12 {
+        total = total + (rem % 2)
+        rem = l_idiv(rem, 2)
+        i = i + 1
+    }
+    return total + lunar_leap_days(ly)
+}
+
+// 打包公历 (yy, mm, dd) → 农历编码整数：
+//   ly * 100000 + (is_leap ? 10000 : 0) + lm * 100 + ld
+//   超出 1900-01-31..2100-12-31 返回 0。
+pub fn lunar_pack(yy int, mm int, dd int) int {
+    if yy < 1900 || yy > 2100 || mm < 1 || mm > 12 || dd < 1 || dd > 31 {
+        return 0
+    }
+    let base_serial = l_ymd_to_serial(1900, 1, 31)
+    let target_serial = l_ymd_to_serial(yy, mm, dd)
+    var offset = target_serial - base_serial
+    if offset < 0 {
+        return 0
+    }
+    var ly = 1900
+    while ly < 2100 {
+        let yd = lunar_year_days(ly)
+        if offset < yd {
+            break
+        }
+        offset = offset - yd
+        ly = ly + 1
+    }
+    let lm_leap = lunar_leap_month(ly)
+    var lm = 1
+    while lm <= 12 {
+        let md = lunar_month_days(ly, lm)
+        if offset < md {
+            return ly * 100000 + lm * 100 + (offset + 1)
+        }
+        offset = offset - md
+        if lm == lm_leap {
+            let lpd = lunar_leap_days(ly)
+            if offset < lpd {
+                return ly * 100000 + 10000 + lm * 100 + (offset + 1)
+            }
+            offset = offset - lpd
+        }
+        lm = lm + 1
+    }
+    return ly * 100000 + 1229
+}
+
+pub fn lunar_pack_year(p int) int {
+    return l_idiv(p, 100000)
+}
+
+pub fn lunar_pack_is_leap(p int) bool {
+    return l_idiv(p % 100000, 10000) == 1
+}
+
+pub fn lunar_pack_month(p int) int {
+    return l_idiv(p % 10000, 100)
+}
+
+pub fn lunar_pack_day(p int) int {
+    return p % 100
+}
+
+// 农历 → 公历 YYYYMMDD（小月自动将 30 日夹紧至 29 日）
+pub fn lunar_to_ymd(ly int, lm int, ld int, is_leap bool) int {
+    if ly < 1900 || ly > 2100 || lm < 1 || lm > 12 || ld < 1 {
+        return 0
+    }
+    var offset = 0
+    var y = 1900
+    while y < ly {
+        offset = offset + lunar_year_days(y)
+        y = y + 1
+    }
+    let lm_leap = lunar_leap_month(ly)
+    var m = 1
+    while m < lm {
+        offset = offset + lunar_month_days(ly, m)
+        if m == lm_leap {
+            offset = offset + lunar_leap_days(ly)
+        }
+        m = m + 1
+    }
+    var max_d = lunar_month_days(ly, lm)
+    if is_leap && lm == lm_leap {
+        offset = offset + max_d
+        max_d = lunar_leap_days(ly)
+    }
+    var d = ld
+    if d > max_d {
+        d = max_d
+    }
+    let base_serial = l_ymd_to_serial(1900, 1, 31)
+    return l_serial_to_ymd(base_serial + offset + (d - 1))
+}
+
+pub fn lunar_month_zh(lm int, is_leap bool) str {
+    let names = ["正月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "冬月", "腊月"]
+    if lm < 1 || lm > 12 {
+        return ""
+    }
+    if is_leap {
+        return "闰" + names[lm - 1]
+    }
+    return names[lm - 1]
+}
+
+pub fn lunar_day_zh(ld int) str {
+    let names = [
+        "初一", "初二", "初三", "初四", "初五", "初六", "初七", "初八", "初九", "初十",
+        "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十",
+        "廿一", "廿二", "廿三", "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十"
+    ]
+    if ld < 1 || ld > 30 {
+        return ""
+    }
+    return names[ld - 1]
+}
+
+// ── 二十四节气（1900–2100，纯 32-bit 安全整数，0 日误差）────────────────────
+
+fn solar_term_day(yy int, idx int) int {
+    let info = [
+        0, 21208, 42467, 63836, 85337, 107014, 128867, 150921,
+        173149, 195551, 218072, 240693, 263343, 285989, 308563, 331033,
+        353350, 375494, 397447, 419210, 440795, 462224, 483532, 504758
+    ]
+    let dy = yy - 1900
+    let mins = dy * 525948 + l_idiv(dy * 766, 1000) + info[idx] + 125
+    let days = l_idiv(mins, 1440)
+    let base_serial = l_ymd_to_serial(1900, 1, 6)
+    return l_serial_to_ymd(base_serial + days)
+}
+
+pub fn solar_term_of(yy int, mm int, dd int) str {
+    if yy < 1900 || yy > 2100 || mm < 1 || mm > 12 {
+        return ""
+    }
+    let names = [
+        "小寒", "大寒", "立春", "雨水", "惊蛰", "春分", "清明", "谷雨",
+        "立夏", "小满", "芒种", "夏至", "小暑", "大暑", "立秋", "处暑",
+        "白露", "秋分", "寒露", "霜降", "立冬", "小雪", "大雪", "冬至"
+    ]
+    let target = yy * 10000 + mm * 100 + dd
+    // 每个公历月恰对应两个节气：idx = (mm - 1) * 2 和 (mm - 1) * 2 + 1
+    let idx0 = (mm - 1) * 2
+    if solar_term_day(yy, idx0) == target {
+        return names[idx0]
+    }
+    if solar_term_day(yy, idx0 + 1) == target {
+        return names[idx0 + 1]
+    }
+    return ""
+}
+
+// ── 传统节日 & 公历节日 ─────────────────────────────────────────────────────
+
+pub fn major_festival_of(yy int, mm int, dd int, pack int) str {
+    if pack > 0 {
+        let ly = lunar_pack_year(pack)
+        let lm = lunar_pack_month(pack)
+        let ld = lunar_pack_day(pack)
+        let lp = lunar_pack_is_leap(pack)
+        if !lp {
+            if lm == 1 && ld == 1 { return "春节" }
+            if lm == 1 && ld == 15 { return "元宵" }
+            if lm == 5 && ld == 5 { return "端午" }
+            if lm == 8 && ld == 15 { return "中秋" }
+            if lm == 9 && ld == 9 { return "重阳" }
+            if lm == 12 && ld == lunar_month_days(ly, 12) { return "除夕" }
+        }
+    }
+    if mm == 1 && dd == 1 { return "元旦" }
+    if mm == 5 && dd == 1 { return "劳动节" }
+    if mm == 10 && dd == 1 { return "国庆节" }
+    return ""
+}
+
+fn minor_festival_of(mm int, dd int, pack int) str {
+    if pack > 0 {
+        let lm = lunar_pack_month(pack)
+        let ld = lunar_pack_day(pack)
+        let lp = lunar_pack_is_leap(pack)
+        if !lp {
+            if lm == 2 && ld == 2 { return "龙抬头" }
+            if lm == 7 && ld == 7 { return "七夕" }
+            if lm == 7 && ld == 15 { return "中元" }
+            if lm == 12 && ld == 8 { return "腊八" }
+            if lm == 12 && ld == 23 { return "小年" }
+        }
+    }
+    if mm == 2 && dd == 14 { return "情人节" }
+    if mm == 3 && dd == 8 { return "妇女节" }
+    if mm == 5 && dd == 4 { return "青年节" }
+    if mm == 6 && dd == 1 { return "儿童节" }
+    if mm == 9 && dd == 10 { return "教师节" }
+    if mm == 12 && dd == 25 { return "圣诞节" }
+    return ""
+}
+
+// 月格 / 小日历极简副标（优先级：大节 > 二十四节气 > 常规节日 > 农历初一月名 > 农历日名）
+pub fn lunar_short_label(yy int, mm int, dd int) str {
+    let pack = lunar_pack(yy, mm, dd)
+    let maj = major_festival_of(yy, mm, dd, pack)
+    if maj != "" {
+        return maj
+    }
+    let st = solar_term_of(yy, mm, dd)
+    if st != "" {
+        return st
+    }
+    let minf = minor_festival_of(mm, dd, pack)
+    if minf != "" {
+        return minf
+    }
+    if pack <= 0 {
+        return ""
+    }
+    let lm = lunar_pack_month(pack)
+    let ld = lunar_pack_day(pack)
+    let lp = lunar_pack_is_leap(pack)
+    if ld == 1 {
+        return lunar_month_zh(lm, lp)
+    }
+    return lunar_day_zh(ld)
+}
+
+pub fn lunar_is_highlight(yy int, mm int, dd int) bool {
+    let pack = lunar_pack(yy, mm, dd)
+    if major_festival_of(yy, mm, dd, pack) != "" {
+        return true
+    }
+    if solar_term_of(yy, mm, dd) != "" {
+        return true
+    }
+    return false
+}
+
+// ── 中国法定节假日与调休（休 / 班，2025–2027 内置 + 支持外部覆盖串）───────────
+
+// override_spec 格式（由后端 /api/v1/holidays 下发）：
+//   "20260101:R:元旦;20260104:W:元旦调休;..."
+pub fn cn_holiday_kind(ymd int, override_spec str) str {
+    if override_spec != "" {
+        let key_r = f"${ymd}:R:"
+        if override_spec.contains(key_r) {
+            return "rest"
+        }
+        let key_w = f"${ymd}:W:"
+        if override_spec.contains(key_w) {
+            return "work"
+        }
+        return ""
+    }
+    // 2025 国务院法定节假日与调休
+    if ymd == 20250101 || (ymd >= 20250128 && ymd <= 20250204) || (ymd >= 20250404 && ymd <= 20250406) || (ymd >= 20250501 && ymd <= 20250505) || (ymd >= 20250531 && ymd <= 20250602) || (ymd >= 20251001 && ymd <= 20251008) {
+        return "rest"
+    }
+    if ymd == 20250126 || ymd == 20250208 || ymd == 20250427 || ymd == 20250928 || ymd == 20251011 {
+        return "work"
+    }
+    // 2026 国务院法定节假日与调休
+    if (ymd >= 20260101 && ymd <= 20260103) || (ymd >= 20260215 && ymd <= 20260223) || (ymd >= 20260404 && ymd <= 20260406) || (ymd >= 20260501 && ymd <= 20260505) || (ymd >= 20260619 && ymd <= 20260621) || (ymd >= 20260925 && ymd <= 20260927) || (ymd >= 20261001 && ymd <= 20261007) {
+        return "rest"
+    }
+    if ymd == 20260104 || ymd == 20260214 || ymd == 20260228 || ymd == 20260509 || ymd == 20260920 || ymd == 20261010 {
+        return "work"
+    }
+    // 2027 基准法定节假日
+    if (ymd >= 20270101 && ymd <= 20270103) || (ymd >= 20270205 && ymd <= 20270211) || (ymd >= 20270403 && ymd <= 20270405) || (ymd >= 20270501 && ymd <= 20270505) || (ymd >= 20270609 && ymd <= 20270611) || ymd == 20270915 || (ymd >= 20271001 && ymd <= 20271007) {
+        return "rest"
+    }
+    return ""
+}
+
+pub fn cn_holiday_badge(kind str) str {
+    if kind == "rest" {
+        return "休"
+    }
+    if kind == "work" {
+        return "班"
+    }
+    return ""
+}
+
+// ── 干支、生肖、五行纳音、老黄历推算 ────────────────────────────────────────
+
+fn gan_str(idx int) str {
+    let g = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"]
+    return g[(idx % 10 + 10) % 10]
+}
+
+fn zhi_str(idx int) str {
+    let z = ["子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥"]
+    return z[(idx % 12 + 12) % 12]
+}
+
+fn zodiac_str(idx int) str {
+    let a = ["鼠", "牛", "虎", "兔", "龙", "蛇", "马", "羊", "猴", "鸡", "狗", "猪"]
+    return a[(idx % 12 + 12) % 12]
+}
+
+fn gz_pair(idx60 int) str {
+    let n = (idx60 % 60 + 60) % 60
+    return gan_str(n % 10) + zhi_str(n % 12)
+}
+
+fn nayin_of(idx60 int) str {
+    let tbl = [
+        "海中金", "炉中火", "大林木", "路旁土", "剑锋金",
+        "山头火", "涧下水", "城头土", "白蜡金", "杨柳木",
+        "泉中水", "屋上土", "霹雳火", "松柏木", "长流水",
+        "沙中金", "山下火", "平地木", "壁上土", "金箔金",
+        "覆灯火", "天河水", "大驿土", "钗钏金", "桑柘木",
+        "大溪水", "沙中土", "天上火", "石榴木", "大海水"
+    ]
+    let n = l_idiv((idx60 % 60 + 60) % 60, 2)
+    return tbl[n]
+}
+
+// 计算某公历日所在的节气月建序号（0=寅月立春..11=丑月小寒）及节气年
+fn solar_month_index(yy int, mm int, dd int) int {
+    let target = yy * 10000 + mm * 100 + dd
+    // 12 节（偶数 idx: 0=小寒, 2=立春, 4=惊蛰, 6=清明, 8=立夏, 10=芒种,
+    // 12=小暑, 14=立秋, 16=白露, 18=寒露, 20=立冬, 22=大雪）
+    let jie_idx = (mm - 1) * 2
+    let jie_ymd = solar_term_day(yy, jie_idx)
+    // 公历 1 月小寒后=丑月(11)，小寒前=子月(10)；2 月立春后=寅月(0)
+    var sm = (mm + 9) % 12
+    if target >= jie_ymd {
+        sm = (mm + 10) % 12
+    }
+    return sm
+}
+
+pub fn lunar_full_text(yy int, mm int, dd int) str {
+    let pack = lunar_pack(yy, mm, dd)
+    if pack <= 0 {
+        return ""
+    }
+    let ly = lunar_pack_year(pack)
+    let lm = lunar_pack_month(pack)
+    let ld = lunar_pack_day(pack)
+    let lp = lunar_pack_is_leap(pack)
+    let y_idx = ((ly - 4) % 60 + 60) % 60
+    let gz_y = gz_pair(y_idx)
+    let sx = zodiac_str(y_idx % 12)
+    let base = f"${gz_y}${sx}年 ${lunar_month_zh(lm, lp)}${lunar_day_zh(ld)}"
+    let st = solar_term_of(yy, mm, dd)
+    let maj = major_festival_of(yy, mm, dd, pack)
+    if maj != "" && st != "" && maj != st {
+        return f"${base} · ${maj} · ${st}"
+    }
+    if maj != "" {
+        return f"${base} · ${maj}"
+    }
+    if st != "" {
+        return f"${base} · ${st}"
+    }
+    return base
+}
+
+// 完整老黄历结构（仅对当前选中日计算，零开销）
+pub fn almanac_of(yy int, mm int, dd int) {
+    let pack = lunar_pack(yy, mm, dd)
+    if pack <= 0 {
+        return {
+            ok: false,
+            lunar_full: "",
+            gz_line: "",
+            nayin: "",
+            jianchu: "",
+            huangdao: "",
+            is_huangdao: true,
+            yi: "",
+            ji: "",
+            chongsha: "",
+            jishen: "",
+            pengzu: "",
+            shichen: "",
+        }
+    }
+    let ly = lunar_pack_year(pack)
+    let y_gz_idx = ((ly - 4) % 60 + 60) % 60
+    // 节气年干支（立春前属上一年干支）
+    let lichun_ymd = solar_term_day(yy, 2)
+    let cur_ymd = yy * 10000 + mm * 100 + dd
+    var sy_gz = ((yy - 4) % 60 + 60) % 60
+    if cur_ymd < lichun_ymd {
+        sy_gz = ((yy - 5) % 60 + 60) % 60
+    }
+    // 节气月建（0=寅..11=丑），五虎遁年起月干：甲己丙作首
+    let sm = solar_month_index(yy, mm, dd)
+    let m_zhi = (sm + 2) % 12
+    let m_gan = ((sy_gz % 5) * 2 + 2 + sm) % 10
+    let gz_m = gan_str(m_gan) + zhi_str(m_zhi)
+
+    // 日干支（1900-01-31 = 甲辰日 = idx 40）
+    let offset = l_ymd_to_serial(yy, mm, dd) - l_ymd_to_serial(1900, 1, 31)
+    let d_gz_idx = ((40 + offset) % 60 + 60) % 60
+    let d_gan = d_gz_idx % 10
+    let d_zhi = d_gz_idx % 12
+    let gz_d = gz_pair(d_gz_idx)
+    let nayin = nayin_of(d_gz_idx)
+
+    // 建除十二神：(日支 - 月建地支) mod 12
+    let jc_idx = (d_zhi - m_zhi + 12) % 12
+    let jc_names = ["建", "除", "满", "平", "定", "执", "破", "危", "成", "收", "开", "闭"]
+    let jc_name = jc_names[jc_idx]
+
+    // 十二天神（月建起青龙：寅申起子，卯酉起寅，辰戌起辰，巳亥起午，子午起申，丑未起戌）
+    let ql_starts = [8, 10, 0, 2, 4, 6, 8, 10, 0, 2, 4, 6]
+    let ts_idx = (d_zhi - ql_starts[m_zhi] + 12) % 12
+    let ts_names = ["青龙", "明堂", "天刑", "朱雀", "金匮", "天德", "白虎", "玉堂", "天牢", "玄武", "司命", "勾陈"]
+    let ts_good = [true, true, false, false, true, true, false, true, false, false, true, false]
+    let is_hd = ts_good[ts_idx]
+    var hd_label = ts_names[ts_idx] + " · 黑道日"
+    if is_hd {
+        hd_label = ts_names[ts_idx] + " · 黄道吉日"
+    }
+
+    // 宜忌（按建除十二神传统主事，克制精炼）
+    let yi_tbl = [
+        "出行 · 赴任 · 祈福 · 会友 · 启新",
+        "扫除 · 沐浴 · 治病 · 解除 · 断舍离",
+        "祭祀 · 祈福 · 签约 · 纳财 · 宴请",
+        "修造 · 涂泥 · 整理 · 归档 · 蓄力",
+        "会友 · 订盟 · 签约 · 交易 · 规划",
+        "祭祀 · 签约 · 捉贼 · 复盘 · 纳财",
+        "求医 · 破屋 · 拆除 · 清理旧项",
+        "祭祀 · 祈福 · 安床 · 静思 · 读书",
+        "开业 · 签约 · 嫁娶 · 出行 · 交易 · 落成",
+        "纳财 · 收获 · 盘点 · 储蓄 · 入仓",
+        "开业 · 出行 · 嫁娶 · 签约 · 动土 · 搬迁",
+        "筑堤 · 补垣 · 静养 · 复盘 · 闭关"
+    ]
+    let ji_tbl = [
+        "动土 · 开仓 · 远行船渡",
+        "嫁娶 · 远行 · 赴任 · 开市",
+        "动土 · 词讼 · 赴任 · 求医",
+        "嫁娶 · 移徙 · 开市 · 安葬",
+        "词讼 · 出行 · 动土 · 争执",
+        "搬迁 · 出行 · 开仓 · 借贷",
+        "开业 · 嫁娶 · 签约 · 搬迁 · 重要决策",
+        "登高 · 行船 · 动土 · 冒险",
+        "词讼 · 争执 · 借贷",
+        "破土 · 远行 · 放债 · 安葬",
+        "破土 · 安葬 · 词讼",
+        "开业 · 搬迁 · 嫁娶 · 出行"
+    ]
+
+    // 冲煞：日支相冲 (d_zhi + 6) % 12，冲天干 (d_gan + 4) % 10（同阴阳相克）
+    let chong_zhi = (d_zhi + 6) % 12
+    let chong_gan = (d_gan + 4) % 10
+    let sha_tbl = ["南", "东", "北", "西", "南", "东", "北", "西", "南", "东", "北", "西"]
+    let chongsha = f"冲${zodiac_str(chong_zhi)}(${gan_str(chong_gan)}${zhi_str(chong_zhi)}) 煞${sha_tbl[d_zhi]}"
+
+    // 吉神方位（按日天干：甲乙丙丁戊己庚辛壬癸）
+    let xi_tbl = ["东北", "西北", "西南", "正南", "东南", "东北", "西北", "西南", "正南", "东南"]
+    let cai_tbl = ["东北", "东北", "西南", "西南", "正北", "正北", "正东", "正东", "正南", "正南"]
+    let fu_tbl = ["东南", "东南", "正东", "正东", "正北", "正北", "西南", "西南", "西北", "西北"]
+    let jishen = f"喜神${xi_tbl[d_gan]} · 财神${cai_tbl[d_gan]} · 福神${fu_tbl[d_gan]}"
+
+    // 彭祖百忌
+    let pz_gan = [
+        "甲不开仓财物耗散", "乙不栽植千株不长", "丙不修灶必见灾殃", "丁不剃头头必生疮", "戊不受田田主不祥",
+        "己不破券二比并亡", "庚不经络织机虚张", "辛不合酱主人不尝", "壬不泱水更难提防", "癸不词讼理弱敌强"
+    ]
+    let pz_zhi = [
+        "子不问卜自惹祸殃", "丑不冠带主不还乡", "寅不祭祀神鬼不尝", "卯不穿井水泉不香",
+        "辰不哭泣必主重丧", "巳不远行财物伏藏", "午不苫盖屋主更张", "未不服药毒气入肠",
+        "申不安床鬼祟入房", "酉不宴客醉坐颠狂", "戌不吃犬作怪上床", "亥不嫁娶不利新郎"
+    ]
+    let pengzu = f"${pz_gan[d_gan]} · ${pz_zhi[d_zhi]}"
+
+    // 十二时辰吉凶（日支起青龙：子午起申，丑未起戌，寅申起子，卯酉起寅，辰戌起辰，巳亥起午）
+    let sc_start = ql_starts[d_zhi]
+    var sc_out = ""
+    var h = 0
+    while h < 12 {
+        let sc_ts = (h - sc_start + 12) % 12
+        var tag = "凶"
+        if ts_good[sc_ts] {
+            tag = "吉"
+        }
+        if h > 0 {
+            sc_out = sc_out + " "
+        }
+        sc_out = sc_out + zhi_str(h) + tag
+        h = h + 1
+    }
+
+    return {
+        ok: true,
+        lunar_full: lunar_full_text(yy, mm, dd),
+        gz_line: f"${gz_pair(sy_gz)}年 ${gz_m}月 ${gz_d}日",
+        nayin: nayin,
+        jianchu: f"${jc_name}执位",
+        huangdao: hd_label,
+        is_huangdao: is_hd,
+        yi: yi_tbl[jc_idx],
+        ji: ji_tbl[jc_idx],
+        chongsha: chongsha,
+        jishen: jishen,
+        pengzu: pengzu,
+        shichen: sc_out,
+    }
+}

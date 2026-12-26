@@ -49,6 +49,45 @@ pub type CalPreferences = {
     show_week_numbers: bool
     dark_mode: bool
     accent_color: str
+    show_lunar: bool
+    show_holidays_cn: bool
+    show_almanac: bool
+}
+
+/// CALENDAR-005 (v0.2.0): Offline Lunar, Solar Term, Holiday & Chinese Almanac day view
+pub type CalLunarInfo = {
+    ok: bool
+    err_code: str
+    date: str
+    lunar_year: int
+    lunar_month: int
+    lunar_day: int
+    is_leap_month: bool
+    lunar_month_zh: str
+    lunar_day_zh: str
+    lunar_full: str
+    solar_term: str
+    holiday_kind: str
+    gz_line: str
+    nayin: str
+    jianchu: str
+    huangdao: str
+    is_huangdao: bool
+    yi: str
+    ji: str
+    chongsha: str
+    jishen: str
+    pengzu: str
+    shichen: str
+}
+
+/// CALENDAR-005 (v0.2.0): Statutory holidays & adjusted workdays for a year
+pub type CalHolidaysYear = {
+    ok: bool
+    err_code: str
+    year: int
+    source: str
+    rules: str
 }
 
 pub type IcsResult = {
@@ -116,6 +155,36 @@ pub type CalWorkItemsResult = {
     current_rev: int
     item: CalWorkItemView
     items: []CalWorkItemView
+}
+
+/// calendar.fpack/1 健康探针响应
+pub type CalFpHealth = {
+    status: str
+    interface: str
+    data_root: str
+}
+
+/// calendar.fpack/1 操作回执
+pub type CalFpReceipt = {
+    status: str
+    operation_id: str
+    principal: str
+    op_kind: str
+    event_id: str
+    rev: int
+    scope: str
+}
+
+/// calendar.fpack/1 统一响应信封
+pub type CalFpResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    replayed: bool
+    rev: int
+    event: CalEvent
+    events: []CalEvent
+    receipt: CalFpReceipt
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -205,6 +274,24 @@ pub fn prefs_get() CalPreferences {
 #[api(method = "POST", path = "/api/v1/preferences")]
 pub fn prefs_save(week_start str, default_view str, show_week_numbers bool, dark_mode bool, accent_color str) CalPreferences {
     return db.prefs_save(week_start, default_view, show_week_numbers, dark_mode, accent_color)
+}
+
+/// Save v0.2.0 calendar preferences including lunar, statutory holidays, and almanac switches.
+#[api(method = "POST", path = "/api/v1/preferences/v2")]
+pub fn prefs_save_v2(week_start str, default_view str, show_week_numbers bool, dark_mode bool, accent_color str, show_lunar bool, show_holidays_cn bool, show_almanac bool) CalPreferences {
+    return db.prefs_save_v2(week_start, default_view, show_week_numbers, dark_mode, accent_color, show_lunar, show_holidays_cn, show_almanac)
+}
+
+/// Query offline lunar date, solar term, statutory holiday status, and Chinese almanac for YYYY-MM-DD.
+#[api(method = "GET", path = "/api/v1/lunar")]
+pub fn lunar_day_info(date str) CalLunarInfo {
+    return db.lunar_day_info(date)
+}
+
+/// Query effective China statutory holidays & adjusted workdays for a year (built-in + optional file override).
+#[api(method = "GET", path = "/api/v1/holidays")]
+pub fn holidays_year(year int) CalHolidaysYear {
+    return db.holidays_year(year)
 }
 
 /// Export all persisted events to RFC 5545 iCalendar (.ics) text.
@@ -305,4 +392,43 @@ pub fn cal_wi_reschedule(item_id int, due_date str, expected_rev int, operation_
     var raw str = http.post_bearer(url, payload, "")
     var sc int = http.last_status()
     return db.cal_wi_result_of(work_items_proxy.wi_finish(raw, sc))
+}
+
+// ═══════════════════════════════════════════════════════════
+// calendar.fpack/1: System-level Calendar FeaturePack Service
+// ═══════════════════════════════════════════════════════════
+
+/// Health probe for desktop daemon ensure & FeaturePack consumers
+#[api(method = "GET", path = "/api/health")]
+pub fn get_health() CalFpHealth {
+    return db.fp_health()
+}
+
+#[api(method = "POST", path = "/api/fp/v1/health")]
+pub fn fp_v1_health() CalFpHealth {
+    return db.fp_health()
+}
+
+/// Query expanded calendar events within [from_date, to_date] for an authorized scope
+#[api(method = "POST", path = "/api/fp/v1/query-range")]
+pub fn fp_v1_query_range(cred str, interface_version str, scope str, from_date str, to_date str) CalFpResult {
+    return db.fp_query_range(cred, interface_version, scope, from_date, to_date)
+}
+
+/// Idempotently create a calendar event/time-block for an authorized scope
+#[api(method = "POST", path = "/api/fp/v1/quick-create")]
+pub fn fp_v1_quick_create(cred str, interface_version str, attempt_id str, operation_id str, scope str, date str, title str, start_time str, end_time str, category str, notes str) CalFpResult {
+    return db.fp_quick_create(cred, interface_version, attempt_id, operation_id, scope, date, title, start_time, end_time, category, notes)
+}
+
+/// Fetch a single calendar event by id for an authorized scope
+#[api(method = "POST", path = "/api/fp/v1/get")]
+pub fn fp_v1_get(cred str, interface_version str, scope str, event_id str) CalFpResult {
+    return db.fp_get(cred, interface_version, scope, event_id)
+}
+
+/// Query idempotency receipt by operation_id
+#[api(method = "POST", path = "/api/fp/v1/receipt")]
+pub fn fp_v1_receipt(cred str, interface_version str, operation_id str) CalFpResult {
+    return db.fp_receipt(cred, interface_version, operation_id)
 }

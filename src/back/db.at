@@ -23,6 +23,8 @@ use auto.fs
 use auto.json
 
 use api: CalEvent
+use api: CalLunarInfo
+use api: CalHolidaysYear
 use api: EventResult
 use api: EventsList
 use api: NowInfo
@@ -32,6 +34,9 @@ use api: IcsResult
 use api: IcsImportResult
 use api: CalWorkItemView
 use api: CalWorkItemsResult
+use api: CalFpHealth
+use api: CalFpReceipt
+use api: CalFpResult
 
 use repository
 
@@ -597,6 +602,66 @@ fn expand_event_range(ev CalEvent, from_date str, to_date str) List<CalEvent> {
     var base_y int = ev.start_ymd / 10000
     var base_m int = ev.start_ymd / 100 % 100
     var base_d int = ev.start_ymd % 100
+    // CALENDAR-005: Lunar yearly recurrence (auto-clamps small months 30→29, handles leap month policy)
+    if ev.recurrence == "lunar_yearly" || ev.recurrence == "lunar_yearly_both" {
+        var base_pack int = repository.lunar_pack(base_y, base_m, base_d)
+        if base_pack <= 0 {
+            if ev.start_ymd <= to_ymd && ev.end_ymd >= from_ymd {
+                out.push(ev)
+            }
+            return out
+        }
+        var base_ly int = base_pack / 100000
+        var base_leap bool = (base_pack % 100000) / 10000 == 1
+        var base_lm int = (base_pack % 10000) / 100
+        var base_ld int = base_pack % 100
+        var lstep int = 0
+        while lstep < 205 {
+            var target_ly int = base_ly + lstep
+            if target_ly > 2100 {
+                break
+            }
+            if lstep == 0 {
+                var end0 int = repository.add_days_ymd(ev.start_ymd, span_days)
+                if ev.start_ymd <= limit_ymd && ev.start_ymd <= to_ymd && end0 >= from_ymd {
+                    out.push(make_occurrence(ev, ev.start_ymd, end0, st_time, en_time, false))
+                }
+                if ev.recurrence == "lunar_yearly_both" && !base_leap && repository.lunar_leap_month(base_ly) == base_lm {
+                    var lp0 int = repository.lunar_to_ymd(base_ly, base_lm, base_ld, true)
+                    if lp0 > 0 && lp0 <= limit_ymd {
+                        var lpend0 int = repository.add_days_ymd(lp0, span_days)
+                        if lp0 <= to_ymd && lpend0 >= from_ymd {
+                            out.push(make_occurrence(ev, lp0, lpend0, st_time, en_time, true))
+                        }
+                    }
+                }
+            } else {
+                var use_leap bool = false
+                if base_leap && repository.lunar_leap_month(target_ly) == base_lm {
+                    use_leap = true
+                }
+                var occ_ymd int = repository.lunar_to_ymd(target_ly, base_lm, base_ld, use_leap)
+                if occ_ymd <= 0 || occ_ymd > limit_ymd {
+                    break
+                }
+                var occ_end int = repository.add_days_ymd(occ_ymd, span_days)
+                if occ_ymd <= to_ymd && occ_end >= from_ymd {
+                    out.push(make_occurrence(ev, occ_ymd, occ_end, st_time, en_time, true))
+                }
+                if ev.recurrence == "lunar_yearly_both" && !base_leap && repository.lunar_leap_month(target_ly) == base_lm {
+                    var lp_ymd int = repository.lunar_to_ymd(target_ly, base_lm, base_ld, true)
+                    if lp_ymd > 0 && lp_ymd <= limit_ymd {
+                        var lp_end int = repository.add_days_ymd(lp_ymd, span_days)
+                        if lp_ymd <= to_ymd && lp_end >= from_ymd {
+                            out.push(make_occurrence(ev, lp_ymd, lp_end, st_time, en_time, true))
+                        }
+                    }
+                }
+            }
+            lstep = lstep + 1
+        }
+        return out
+    }
     var step int = 0
     var max_steps int = 4000
     while step < max_steps {
@@ -788,6 +853,9 @@ pub fn prefs_get() CalPreferences {
     var swn bool = false
     var dm bool = false
     var ac str = "indigo"
+    var sl bool = true
+    var sh bool = true
+    var sa bool = false
     if raw != "" {
         var it = json.parse(raw)
         var ws0 str = json.as_string(json.get(it, "week_start"))
@@ -804,32 +872,49 @@ pub fn prefs_get() CalPreferences {
         if ac0 == "indigo" || ac0 == "coral" || ac0 == "ocean" || ac0 == "sage" || ac0 == "amber" {
             ac = ac0
         }
+        var sl_enc str = json.encode(json.get(it, "show_lunar"))
+        if sl_enc == "false" {
+            sl = false
+        }
+        var sh_enc str = json.encode(json.get(it, "show_holidays_cn"))
+        if sh_enc == "false" {
+            sh = false
+        }
+        var sa_enc str = json.encode(json.get(it, "show_almanac"))
+        if sa_enc == "true" {
+            sa = true
+        }
     }
-    var r CalPreferences = CalPreferences { ok: true, err_code: "", week_start: ws, default_view: dv, show_week_numbers: swn, dark_mode: dm, accent_color: ac }
+    var r CalPreferences = CalPreferences { ok: true, err_code: "", week_start: ws, default_view: dv, show_week_numbers: swn, dark_mode: dm, accent_color: ac, show_lunar: sl, show_holidays_cn: sh, show_almanac: sa }
     return r
 }
 
 pub fn prefs_save(week_start str, default_view str, show_week_numbers bool, dark_mode bool, accent_color str) CalPreferences {
+    var cur = prefs_get()
+    return prefs_save_v2(week_start, default_view, show_week_numbers, dark_mode, accent_color, cur.show_lunar, cur.show_holidays_cn, cur.show_almanac)
+}
+
+pub fn prefs_save_v2(week_start str, default_view str, show_week_numbers bool, dark_mode bool, accent_color str, show_lunar bool, show_holidays_cn bool, show_almanac bool) CalPreferences {
     var ws str = week_start
     if !repository.valid_week_start(ws) {
-        var err1 CalPreferences = CalPreferences { ok: false, err_code: "invalid_week_start", week_start: "mon", default_view: "month", show_week_numbers: false, dark_mode: false, accent_color: "indigo" }
+        var err1 CalPreferences = CalPreferences { ok: false, err_code: "invalid_week_start", week_start: "mon", default_view: "month", show_week_numbers: false, dark_mode: false, accent_color: "indigo", show_lunar: true, show_holidays_cn: true, show_almanac: false }
         return err1
     }
     var dv str = default_view
     if !repository.valid_view_mode(dv) {
-        var err2 CalPreferences = CalPreferences { ok: false, err_code: "invalid_view", week_start: ws, default_view: "month", show_week_numbers: show_week_numbers, dark_mode: dark_mode, accent_color: accent_color }
+        var err2 CalPreferences = CalPreferences { ok: false, err_code: "invalid_view", week_start: ws, default_view: "month", show_week_numbers: show_week_numbers, dark_mode: dark_mode, accent_color: accent_color, show_lunar: show_lunar, show_holidays_cn: show_holidays_cn, show_almanac: show_almanac }
         return err2
     }
     var ac str = accent_color
     if ac != "indigo" && ac != "coral" && ac != "ocean" && ac != "sage" && ac != "amber" {
         ac = "indigo"
     }
-    var ok bool = repository.preferences_store(ws, dv, show_week_numbers, dark_mode, ac)
+    var ok bool = repository.preferences_store_v2(ws, dv, show_week_numbers, dark_mode, ac, show_lunar, show_holidays_cn, show_almanac)
     if !ok {
-        var err3 CalPreferences = CalPreferences { ok: false, err_code: "storage_unwritable", week_start: ws, default_view: dv, show_week_numbers: show_week_numbers, dark_mode: dark_mode, accent_color: ac }
+        var err3 CalPreferences = CalPreferences { ok: false, err_code: "storage_unwritable", week_start: ws, default_view: dv, show_week_numbers: show_week_numbers, dark_mode: dark_mode, accent_color: ac, show_lunar: show_lunar, show_holidays_cn: show_holidays_cn, show_almanac: show_almanac }
         return err3
     }
-    var r CalPreferences = CalPreferences { ok: true, err_code: "", week_start: ws, default_view: dv, show_week_numbers: show_week_numbers, dark_mode: dark_mode, accent_color: ac }
+    var r CalPreferences = CalPreferences { ok: true, err_code: "", week_start: ws, default_view: dv, show_week_numbers: show_week_numbers, dark_mode: dark_mode, accent_color: ac, show_lunar: show_lunar, show_holidays_cn: show_holidays_cn, show_almanac: show_almanac }
     return r
 }
 
@@ -875,6 +960,10 @@ pub fn export_ics() IcsResult {
                 rr = "FREQ=MONTHLY"
             } else if ev.recurrence == "yearly" {
                 rr = "FREQ=YEARLY"
+            } else if ev.recurrence == "lunar_yearly" {
+                out = out + "X-AUTO-RECURRENCE:LUNAR-YEARLY\r\n"
+            } else if ev.recurrence == "lunar_yearly_both" {
+                out = out + "X-AUTO-RECURRENCE:LUNAR-YEARLY-BOTH\r\n"
             }
             if rr != "" {
                 if ev.recurrence_until != "" && repository.is_valid_date(ev.recurrence_until) {
@@ -999,6 +1088,13 @@ pub fn import_ics(ics_text str) IcsImportResult {
                 }
             } else if ln.starts_with("RRULE") {
                 rec = parse_ics_rrule(ics_line_value(ln))
+            } else if ln.starts_with("X-AUTO-RECURRENCE") {
+                var xr str = ics_line_value(ln)
+                if xr == "LUNAR-YEARLY" {
+                    rec = "lunar_yearly"
+                } else if xr == "LUNAR-YEARLY-BOTH" {
+                    rec = "lunar_yearly_both"
+                }
             } else if ln.starts_with("DTSTART") {
                 var v0 str = ics_line_value(ln)
                 if ln.contains("VALUE=DATE") || v0.len() == 8 {
@@ -1054,4 +1150,363 @@ pub fn cal_wi_result_of(js str) CalWorkItemsResult {
         items: items,
     }
     return r
+}
+
+// ═══════════════════════════════════════════════════════════
+// calendar.fpack/1: System-level Calendar FeaturePack Service
+// ═══════════════════════════════════════════════════════════
+
+fn empty_fp_receipt(status_s str) CalFpReceipt {
+    var rc CalFpReceipt = CalFpReceipt {
+        status: status_s,
+        operation_id: "",
+        principal: "",
+        op_kind: "",
+        event_id: "",
+        rev: 0,
+        scope: "",
+    }
+    return rc
+}
+
+fn fp_err_result(code str, detail str) CalFpResult {
+    var empty_evs List<CalEvent> = List<CalEvent>.new([])
+    var r CalFpResult = CalFpResult {
+        ok: false,
+        err_code: code,
+        err_detail: detail,
+        replayed: false,
+        rev: 0,
+        event: empty_event(),
+        events: empty_evs,
+        receipt: empty_fp_receipt("not_observed"),
+    }
+    return r
+}
+
+fn find_event_by_id(event_id str) CalEvent {
+    var state str = recover_state()
+    var entries str = ""
+    if state == "unproven" {
+        var scan str = unproven_view()
+        if scan != "" {
+            entries = json.encode(json.get(json.parse(scan), "entries"))
+        }
+    } else if state != "" {
+        var man str = repository.manifest_load()
+        if man != "" {
+            entries = repository.manifest_entries(man)
+        }
+    }
+    if entries == "" {
+        return empty_event()
+    }
+    var cnt int = repository.entries_count(entries)
+    var i int = 0
+    while i < cnt {
+        if repository.entry_id(entries, i) == event_id {
+            var ef str = repository.entry_file(entries, i)
+            var doc str = repository.event_read(ef)
+            if doc != "" {
+                return cal_event_of(doc)
+            }
+        }
+        i = i + 1
+    }
+    return empty_event()
+}
+
+pub fn fp_health() CalFpHealth {
+    var droot str = repository.data_root()
+    var h CalFpHealth = CalFpHealth {
+        status: "ok",
+        interface: "calendar.fpack/1",
+        data_root: droot,
+    }
+    return h
+}
+
+pub fn fp_query_range(cred str, interface_version str, scope str, from_date str, to_date str) CalFpResult {
+    var auth_js str = repository.fp_authorize(cred, interface_version, "query_range", scope, true)
+    var auth = json.parse(auth_js)
+    if json.encode(json.get(auth, "ok")) != "true" {
+        return fp_err_result(json.as_string(json.get(auth, "err_code")), json.as_string(json.get(auth, "err_detail")))
+    }
+    if !repository.is_valid_date(from_date) || !repository.is_valid_date(to_date) || from_date > to_date {
+        return fp_err_result("invalid_date", "from_date and to_date must be YYYY-MM-DD with from_date <= to_date")
+    }
+    var lst EventsList = events_list(from_date, to_date)
+    if !lst.ok {
+        return fp_err_result(lst.err_code, "calendar query_range failed")
+    }
+    var r CalFpResult = CalFpResult {
+        ok: true,
+        err_code: "",
+        err_detail: "",
+        replayed: false,
+        rev: lst.rev,
+        event: empty_event(),
+        events: lst.events,
+        receipt: empty_fp_receipt("ok"),
+    }
+    return r
+}
+
+pub fn fp_quick_create(cred str, interface_version str, attempt_id str, operation_id str, scope str, date str, title str, start_time str, end_time str, category str, notes str) CalFpResult {
+    var auth_js str = repository.fp_authorize(cred, interface_version, "quick_create", scope, true)
+    var auth = json.parse(auth_js)
+    if json.encode(json.get(auth, "ok")) != "true" {
+        return fp_err_result(json.as_string(json.get(auth, "err_code")), json.as_string(json.get(auth, "err_detail")))
+    }
+    var principal str = json.as_string(json.get(auth, "principal"))
+    if operation_id.trim() == "" || attempt_id.trim() == "" {
+        return fp_err_result("invalid_request", "operation_id and attempt_id required")
+    }
+    if title.trim() == "" {
+        return fp_err_result("invalid_title", "title must not be empty")
+    }
+    if !repository.is_valid_date(date) {
+        return fp_err_result("invalid_date", "date must be YYYY-MM-DD")
+    }
+    var st_t str = start_time.trim()
+    var en_t str = end_time.trim()
+    if st_t == "" {
+        st_t = "09:00"
+    }
+    if en_t == "" {
+        en_t = "10:00"
+    }
+    var cat str = category.trim()
+    if cat == "" {
+        cat = "work"
+    }
+    var clean_title str = title.trim()
+    var phash str = "quick_create|" + json.encode(scope) + "|" + json.encode(date) + "|" + json.encode(clean_title) + "|" + json.encode(st_t) + "|" + json.encode(en_t) + "|" + json.encode(cat)
+    var prev str = repository.fp_receipt_lookup(principal, operation_id, phash)
+    if prev == "CONFLICT" {
+        return fp_err_result("operation_conflict", "operation_id reused with different payload")
+    }
+    if prev != "" {
+        var pv = json.parse(prev)
+        var pev_id str = json.as_string(json.get(pv, "event_id"))
+        var prev_rev int = json.as_int(json.get(pv, "rev"))
+        var rc_rep CalFpReceipt = CalFpReceipt {
+            status: "committed",
+            operation_id: operation_id,
+            principal: principal,
+            op_kind: "quick_create",
+            event_id: pev_id,
+            rev: prev_rev,
+            scope: scope,
+        }
+        var empty_evs1 List<CalEvent> = List<CalEvent>.new([])
+        var rep CalFpResult = CalFpResult {
+            ok: true,
+            err_code: "",
+            err_detail: "",
+            replayed: true,
+            rev: prev_rev,
+            event: find_event_by_id(pev_id),
+            events: empty_evs1,
+            receipt: rc_rep,
+        }
+        return rep
+    }
+    var full_start str = date + " " + st_t
+    var full_end str = date + " " + en_t
+    var cr EventResult = event_create_rich(clean_title, full_start, full_end, notes, false, cat, "", "", "", 15)
+    if !cr.ok {
+        return fp_err_result(cr.err_code, cr.err_detail)
+    }
+    var ev_id_copy str = "" + cr.event.id
+    var _rec_ok bool = repository.fp_receipt_record(principal, operation_id, "quick_create", phash, ev_id_copy, cr.rev, scope)
+    var rc_ok CalFpReceipt = CalFpReceipt {
+        status: "committed",
+        operation_id: operation_id,
+        principal: principal,
+        op_kind: "quick_create",
+        event_id: ev_id_copy,
+        rev: cr.rev,
+        scope: scope,
+    }
+    var empty_evs2 List<CalEvent> = List<CalEvent>.new([])
+    var res CalFpResult = CalFpResult {
+        ok: true,
+        err_code: "",
+        err_detail: "",
+        replayed: false,
+        rev: cr.rev,
+        event: cr.event,
+        events: empty_evs2,
+        receipt: rc_ok,
+    }
+    return res
+}
+
+pub fn fp_get(cred str, interface_version str, scope str, event_id str) CalFpResult {
+    var auth_js str = repository.fp_authorize(cred, interface_version, "get", scope, true)
+    var auth = json.parse(auth_js)
+    if json.encode(json.get(auth, "ok")) != "true" {
+        return fp_err_result(json.as_string(json.get(auth, "err_code")), json.as_string(json.get(auth, "err_detail")))
+    }
+    var ev CalEvent = find_event_by_id(event_id)
+    if ev.id == "" {
+        return fp_err_result("not_found", "event not found")
+    }
+    var empty_evs List<CalEvent> = List<CalEvent>.new([])
+    var r CalFpResult = CalFpResult {
+        ok: true,
+        err_code: "",
+        err_detail: "",
+        replayed: false,
+        rev: 0,
+        event: ev,
+        events: empty_evs,
+        receipt: empty_fp_receipt("ok"),
+    }
+    return r
+}
+
+pub fn fp_receipt(cred str, interface_version str, operation_id str) CalFpResult {
+    var auth_js str = repository.fp_authorize(cred, interface_version, "receipt", "", false)
+    var auth = json.parse(auth_js)
+    if json.encode(json.get(auth, "ok")) != "true" {
+        return fp_err_result(json.as_string(json.get(auth, "err_code")), json.as_string(json.get(auth, "err_detail")))
+    }
+    var principal str = json.as_string(json.get(auth, "principal"))
+    var found str = repository.fp_receipt_find(principal, operation_id)
+    var empty_evs List<CalEvent> = List<CalEvent>.new([])
+    if found == "" {
+        var r0 CalFpResult = CalFpResult {
+            ok: true,
+            err_code: "",
+            err_detail: "",
+            replayed: false,
+            rev: 0,
+            event: empty_event(),
+            events: empty_evs,
+            receipt: empty_fp_receipt("not_observed"),
+        }
+        return r0
+    }
+    var pv = json.parse(found)
+    var pev_id str = json.as_string(json.get(pv, "event_id"))
+    var prev_rev int = json.as_int(json.get(pv, "rev"))
+    var rc CalFpReceipt = CalFpReceipt {
+        status: "committed",
+        operation_id: operation_id,
+        principal: principal,
+        op_kind: json.as_string(json.get(pv, "op_kind")),
+        event_id: pev_id,
+        rev: prev_rev,
+        scope: json.as_string(json.get(pv, "scope")),
+    }
+    var r1 CalFpResult = CalFpResult {
+        ok: true,
+        err_code: "",
+        err_detail: "",
+        replayed: true,
+        rev: prev_rev,
+        event: find_event_by_id(pev_id),
+        events: empty_evs,
+        receipt: rc,
+    }
+    return r1
+}
+
+// ═══════════════════════════════════════════════════════════
+// CALENDAR-005 (v0.2.0): Offline Lunar, Almanac & Holidays APIs
+// ═══════════════════════════════════════════════════════════
+
+pub fn lunar_day_info(date str) CalLunarInfo {
+    if !repository.is_valid_date(date) {
+        var bad CalLunarInfo = CalLunarInfo {
+            ok: false, err_code: "invalid_date", date: date,
+            lunar_year: 0, lunar_month: 0, lunar_day: 0, is_leap_month: false,
+            lunar_month_zh: "", lunar_day_zh: "", lunar_full: "",
+            solar_term: "", holiday_kind: "",
+            gz_line: "", nayin: "", jianchu: "", huangdao: "", is_huangdao: false,
+            yi: "", ji: "", chongsha: "", jishen: "", pengzu: "", shichen: "",
+        }
+        return bad
+    }
+    var ymd int = repository.date_ymd_at(date, 0)
+    var yy int = ymd / 10000
+    var mm int = ymd / 100 % 100
+    var dd int = ymd % 100
+    var raw str = repository.lunar_day_json(yy, mm, dd)
+    if raw == "" {
+        var oob CalLunarInfo = CalLunarInfo {
+            ok: false, err_code: "date_out_of_range", date: date,
+            lunar_year: 0, lunar_month: 0, lunar_day: 0, is_leap_month: false,
+            lunar_month_zh: "", lunar_day_zh: "", lunar_full: "",
+            solar_term: "", holiday_kind: "",
+            gz_line: "", nayin: "", jianchu: "", huangdao: "", is_huangdao: false,
+            yi: "", ji: "", chongsha: "", jishen: "", pengzu: "", shichen: "",
+        }
+        return oob
+    }
+    var j = json.parse(raw)
+    var r CalLunarInfo = CalLunarInfo {
+        ok: true,
+        err_code: "",
+        date: date,
+        lunar_year: json.as_int(json.get(j, "lunar_year")),
+        lunar_month: json.as_int(json.get(j, "lunar_month")),
+        lunar_day: json.as_int(json.get(j, "lunar_day")),
+        is_leap_month: json.encode(json.get(j, "is_leap_month")) == "true",
+        lunar_month_zh: json.as_string(json.get(j, "lunar_month_zh")),
+        lunar_day_zh: json.as_string(json.get(j, "lunar_day_zh")),
+        lunar_full: json.as_string(json.get(j, "lunar_full")),
+        solar_term: json.as_string(json.get(j, "solar_term")),
+        holiday_kind: json.as_string(json.get(j, "holiday_kind")),
+        gz_line: json.as_string(json.get(j, "gz_line")),
+        nayin: json.as_string(json.get(j, "nayin")),
+        jianchu: json.as_string(json.get(j, "jianchu")),
+        huangdao: json.as_string(json.get(j, "huangdao")),
+        is_huangdao: json.encode(json.get(j, "is_huangdao")) == "true",
+        yi: json.as_string(json.get(j, "yi")),
+        ji: json.as_string(json.get(j, "ji")),
+        chongsha: json.as_string(json.get(j, "chongsha")),
+        jishen: json.as_string(json.get(j, "jishen")),
+        pengzu: json.as_string(json.get(j, "pengzu")),
+        shichen: json.as_string(json.get(j, "shichen")),
+    }
+    return r
+}
+
+pub fn holidays_year(year int) CalHolidaysYear {
+    if year < 1900 || year > 2100 {
+        var bad CalHolidaysYear = CalHolidaysYear { ok: false, err_code: "invalid_year", year: year, source: "", rules: "" }
+        return bad
+    }
+    var ov str = repository.holidays_override_load(year)
+    if ov == "__corrupt__" {
+        var fb CalHolidaysYear = CalHolidaysYear {
+            ok: true,
+            err_code: "",
+            year: year,
+            source: "builtin_fallback",
+            rules: repository.holidays_builtin_spec(year),
+        }
+        return fb
+    }
+    if ov != "" {
+        var r_ov CalHolidaysYear = CalHolidaysYear {
+            ok: true,
+            err_code: "",
+            year: year,
+            source: "override",
+            rules: ov,
+        }
+        return r_ov
+    }
+    var r_bi CalHolidaysYear = CalHolidaysYear {
+        ok: true,
+        err_code: "",
+        year: year,
+        source: "builtin",
+        rules: repository.holidays_builtin_spec(year),
+    }
+    return r_bi
 }

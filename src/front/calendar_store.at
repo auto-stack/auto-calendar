@@ -7,7 +7,7 @@
 //     retain all form input verbatim.
 //   - API calls stay INLINE in handlers so the Vue generator marks them async.
 
-use back.api: now, events_list, event_create, event_update, event_delete, event_create_rich, event_update_rich, events_search, prefs_get, prefs_save, export_ics, import_ics, cal_wi_day, cal_wi_create, cal_wi_set_done, cal_wi_reschedule, CalEvent, CalWorkItemView
+use back.api: now, events_list, event_create, event_update, event_delete, event_create_rich, event_update_rich, events_search, prefs_get, prefs_save, prefs_save_v2, holidays_year, export_ics, import_ics, cal_wi_day, cal_wi_create, cal_wi_set_done, cal_wi_reschedule, CalEvent, CalWorkItemView
 use workitemsfp.fp_schedule_tasks_panel: FpScheduleTaskRow
 
 fn cal_parse_digits(s str, start int, count int) int {
@@ -217,6 +217,14 @@ store CalendarStore {
         var ics_export_text str = ""
         var ics_import_draft str = ""
         var ics_status_msg str = ""
+
+        // ── CALENDAR-005 (v0.2.0) lunar, statutory holidays & optional almanac
+        var show_lunar bool = true
+        var show_holidays_cn bool = true
+        var show_almanac bool = false
+        var almanac_expanded bool = false
+        var holiday_override_spec str = ""
+        var holiday_override_year int = 0
     }
 
     msg {
@@ -230,6 +238,10 @@ store CalendarStore {
         SetView(str),
         SetWeekStart(str),
         ToggleWeekNumbers,
+        ToggleShowLunar,
+        ToggleShowHolidaysCn,
+        ToggleShowAlmanac,
+        ToggleAlmanacDetail,
         ToggleCategory(str),
         ShowAllCategories,
         SetSearchQuery(str),
@@ -303,9 +315,15 @@ store CalendarStore {
                 .show_week_numbers = pf.show_week_numbers
                 .dark_mode = pf.dark_mode
                 .accent_color = pf.accent_color
+                .show_lunar = pf.show_lunar
+                .show_holidays_cn = pf.show_holidays_cn
+                .show_almanac = pf.show_almanac
             } else {
                 .dark_mode = false
                 .accent_color = "indigo"
+                .show_lunar = true
+                .show_holidays_cn = true
+                .show_almanac = false
             }
             var n = now().wait
             if n.ok {
@@ -318,6 +336,14 @@ store CalendarStore {
                 .selected_date = n.date
                 .selected_ymd = .today_ymd
                 .store_err = ""
+                var hy = holidays_year(.year).wait
+                if hy.ok && hy.source == "override" {
+                    .holiday_override_spec = hy.rules
+                    .holiday_override_year = .year
+                } else {
+                    .holiday_override_spec = ""
+                    .holiday_override_year = .year
+                }
             } else {
                 .clock_ok = false
                 .store_err = n.err
@@ -475,6 +501,14 @@ store CalendarStore {
                 .selected_date = n.date
                 .selected_ymd = .today_ymd
                 .store_err = ""
+                var hy = holidays_year(.year).wait
+                if hy.ok && hy.source == "override" {
+                    .holiday_override_spec = hy.rules
+                    .holiday_override_year = .year
+                } else {
+                    .holiday_override_spec = ""
+                    .holiday_override_year = .year
+                }
             } else {
                 .clock_ok = false
                 .store_err = n.err
@@ -546,7 +580,7 @@ store CalendarStore {
         .SetView(vm) -> {
             if .view_mode != vm {
                 .view_mode = vm
-                var pf = prefs_save(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color).wait
+                var pf = prefs_save_v2(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color, .show_lunar, .show_holidays_cn, .show_almanac).wait
                 if pf.ok && pf.default_view != .view_mode {
                     .view_mode = pf.default_view
                 }
@@ -555,7 +589,7 @@ store CalendarStore {
 
         .SetWeekStart(ws) -> {
             .week_start = ws
-            var pf = prefs_save(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color).wait
+            var pf = prefs_save_v2(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color, .show_lunar, .show_holidays_cn, .show_almanac).wait
             if pf.ok {
                 .week_start = pf.week_start
             }
@@ -563,10 +597,38 @@ store CalendarStore {
 
         .ToggleWeekNumbers -> {
             .show_week_numbers = !.show_week_numbers
-            var pf = prefs_save(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color).wait
+            var pf = prefs_save_v2(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color, .show_lunar, .show_holidays_cn, .show_almanac).wait
             if pf.ok {
                 .show_week_numbers = pf.show_week_numbers
             }
+        }
+
+        .ToggleShowLunar -> {
+            .show_lunar = !.show_lunar
+            var pf = prefs_save_v2(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color, .show_lunar, .show_holidays_cn, .show_almanac).wait
+            if pf.ok {
+                .show_lunar = pf.show_lunar
+            }
+        }
+
+        .ToggleShowHolidaysCn -> {
+            .show_holidays_cn = !.show_holidays_cn
+            var pf = prefs_save_v2(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color, .show_lunar, .show_holidays_cn, .show_almanac).wait
+            if pf.ok {
+                .show_holidays_cn = pf.show_holidays_cn
+            }
+        }
+
+        .ToggleShowAlmanac -> {
+            .show_almanac = !.show_almanac
+            var pf = prefs_save_v2(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color, .show_lunar, .show_holidays_cn, .show_almanac).wait
+            if pf.ok {
+                .show_almanac = pf.show_almanac
+            }
+        }
+
+        .ToggleAlmanacDetail -> {
+            .almanac_expanded = !.almanac_expanded
         }
 
         .ToggleCategory(cat) -> {
@@ -917,7 +979,7 @@ store CalendarStore {
 
         .ToggleDarkMode -> {
             .dark_mode = !.dark_mode
-            var pf = prefs_save(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color).wait
+            var pf = prefs_save_v2(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color, .show_lunar, .show_holidays_cn, .show_almanac).wait
             if pf.ok {
                 .dark_mode = pf.dark_mode
             }
@@ -930,7 +992,7 @@ store CalendarStore {
             if t == "light" {
                 .dark_mode = false
             }
-            var pf = prefs_save(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color).wait
+            var pf = prefs_save_v2(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color, .show_lunar, .show_holidays_cn, .show_almanac).wait
             if pf.ok {
                 .dark_mode = pf.dark_mode
             }
@@ -938,7 +1000,7 @@ store CalendarStore {
 
         .SetAccent(name) -> {
             .accent_color = name
-            var pf = prefs_save(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color).wait
+            var pf = prefs_save_v2(.week_start, .view_mode, .show_week_numbers, .dark_mode, .accent_color, .show_lunar, .show_holidays_cn, .show_almanac).wait
             if pf.ok {
                 .accent_color = pf.accent_color
             }

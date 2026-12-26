@@ -7,6 +7,7 @@
 //   - Plain Obj literals for cell/row records so VM field-access resolvers resolve cleanly.
 
 use back.api: CalEvent
+use lunar_util: lunar_short_label, lunar_is_highlight, lunar_full_text, cn_holiday_kind, cn_holiday_badge, almanac_of
 
 /// Leap year test (Gregorian).
 pub fn is_leap(yy int) bool {
@@ -238,6 +239,8 @@ pub fn recurrence_label(rec_s str) str {
     if rec_s == "weekdays" { return "工作日" }
     if rec_s == "monthly" { return "每月" }
     if rec_s == "yearly" { return "每年" }
+    if rec_s == "lunar_yearly" { return "每年农历" }
+    if rec_s == "lunar_yearly_both" { return "每年农历(含闰)" }
     return ""
 }
 
@@ -398,9 +401,10 @@ pub fn build_mini_grid(yy int, mm int, today_str str, sel_str str, ws str, evs L
     return cells
 }
 
-/// Build the 42-cell rich desktop Month Grid with up to 3 event previews per cell.
+/// Build the 42-cell rich desktop Month Grid with up to 3 event previews per cell
+/// plus optional lunar/solar-term sublabels and China statutory rest/work badges.
 /// Skips work immediately when `vm != "month"` to keep view tab switching instant.
-pub fn build_month_grid(vm str, yy int, mm int, today_str str, sel_str str, ws str, show_wn bool, evs List<CalEvent>, cw bool, cm bool, cp bool, ci bool, cf bool) {
+pub fn build_month_grid(vm str, yy int, mm int, today_str str, sel_str str, ws str, show_wn bool, show_lunar bool, show_holidays_cn bool, holiday_ov str, evs List<CalEvent>, cw bool, cm bool, cp bool, ci bool, cf bool) {
     var cells = []
     if vm == "month" && yy > 0 && mm >= 1 && mm <= 12 {
         let first_wd = weekday_of(yy, mm, 1)
@@ -444,6 +448,18 @@ pub fn build_month_grid(vm str, yy int, mm int, today_str str, sel_str str, ws s
             if show_wn && (idx % 7 == 0) {
                 wn_tag = f"W${iso_week_num(cy, cm_cur, cd)}"
             }
+            var lunar_lbl = ""
+            var lunar_hi = false
+            if show_lunar {
+                lunar_lbl = lunar_short_label(cy, cm_cur, cd)
+                lunar_hi = lunar_is_highlight(cy, cm_cur, cd)
+            }
+            var hol_kind = ""
+            var hol_badge = ""
+            if show_holidays_cn {
+                hol_kind = cn_holiday_kind(ymd, holiday_ov)
+                hol_badge = cn_holiday_badge(hol_kind)
+            }
 
             var ev1_t = ""
             var ev1_c = ""
@@ -485,6 +501,10 @@ pub fn build_month_grid(vm str, yy int, mm int, today_str str, sel_str str, ws s
                 is_selected: ds == sel_str,
                 is_weekend: is_wknd,
                 week_num: wn_tag,
+                lunar_label: lunar_lbl,
+                lunar_highlight: lunar_hi,
+                holiday_kind: hol_kind,
+                holiday_badge: hol_badge,
                 event_count: cnt,
                 ev1_text: ev1_t,
                 ev1_cat: ev1_c,
@@ -502,7 +522,7 @@ pub fn build_month_grid(vm str, yy int, mm int, today_str str, sel_str str, ws s
 
 /// Build the 7-day columns for Week Timeline View around `sel_ymd`.
 /// Skips work immediately when `vm != "week"` to keep view tab switching instant.
-pub fn build_week_columns(vm str, sel_ymd int, today_str str, sel_str str, ws str, evs List<CalEvent>, cw bool, cm bool, cp bool, ci bool, cf bool) {
+pub fn build_week_columns(vm str, sel_ymd int, today_str str, sel_str str, ws str, show_lunar bool, show_holidays_cn bool, holiday_ov str, evs List<CalEvent>, cw bool, cm bool, cp bool, ci bool, cf bool) {
     var cols = []
     if vm == "week" && sel_ymd > 0 {
         let sy = idiv_floor(sel_ymd, 10000)
@@ -523,6 +543,16 @@ pub fn build_week_columns(vm str, sel_ymd int, today_str str, sel_str str, ws st
             let ds = format_date(cy, cm_cur, cd)
             let cwd = weekday_of(cy, cm_cur, cd)
             let is_wknd = cwd == 0 || cwd == 6
+            var lunar_lbl = ""
+            if show_lunar {
+                lunar_lbl = lunar_short_label(cy, cm_cur, cd)
+            }
+            var hol_kind = ""
+            var hol_badge = ""
+            if show_holidays_cn {
+                hol_kind = cn_holiday_kind(cur_ymd, holiday_ov)
+                hol_badge = cn_holiday_badge(hol_kind)
+            }
 
             var ev1_t = ""
             var ev1_c = ""
@@ -577,6 +607,9 @@ pub fn build_week_columns(vm str, sel_ymd int, today_str str, sel_str str, ws st
                 is_today: ds == today_str,
                 is_selected: ds == sel_str,
                 is_weekend: is_wknd,
+                lunar_label: lunar_lbl,
+                holiday_kind: hol_kind,
+                holiday_badge: hol_badge,
                 event_count: cnt,
                 ev1_text: ev1_t,
                 ev1_cat: ev1_c,
@@ -676,4 +709,38 @@ pub fn period_title(vm str, yy int, mm int, sel_str str, sel_ymd int, ws str) st
         return f"日程清单 · ${yy}年${mm}月 · ${month_name(mm)} ${yy}"
     }
     return f"${yy}年${mm}月 · ${month_name(mm)} ${yy}"
+}
+
+pub fn selected_lunar_text(active bool, sel_ymd int) str {
+    if !active || sel_ymd <= 0 {
+        return ""
+    }
+    let sy = idiv_floor(sel_ymd, 10000)
+    let sm = idiv_floor(sel_ymd % 10000, 100)
+    let sd = sel_ymd % 100
+    return lunar_full_text(sy, sm, sd)
+}
+
+pub fn selected_almanac(active bool, sel_ymd int) {
+    if !active || sel_ymd <= 0 {
+        return {
+            ok: false,
+            lunar_full: "",
+            gz_line: "",
+            nayin: "",
+            jianchu: "",
+            huangdao: "",
+            is_huangdao: true,
+            yi: "",
+            ji: "",
+            chongsha: "",
+            jishen: "",
+            pengzu: "",
+            shichen: "",
+        }
+    }
+    let sy = idiv_floor(sel_ymd, 10000)
+    let sm = idiv_floor(sel_ymd % 10000, 100)
+    let sd = sel_ymd % 100
+    return almanac_of(sy, sm, sd)
 }

@@ -5,7 +5,7 @@
 // 复用自有 calendarfp 通用组件包（MiniCalendarWidget）与 workitemsfp（FpScheduleTasksPanel）。
 
 use calendar_store: CalendarStore
-use calendar_util: build_mini_grid, build_month_grid, build_week_columns, build_display_events, weekdays_header, weekdays_long_header, period_title
+use calendar_util: build_mini_grid, build_month_grid, build_week_columns, build_display_events, weekdays_header, weekdays_long_header, period_title, selected_lunar_text, selected_almanac
 use workitemsfp.fp_schedule_tasks_panel: FpScheduleTasksPanel, FpScheduleTaskRow
 // PLAN-056 T-02：官方主题包主题名导入（031 合同消费面）
 use themes.themes: Auto
@@ -82,6 +82,10 @@ widget App {
         SetView(str),
         SetWeekStart(str),
         ToggleWeekNumbers,
+        ToggleShowLunar,
+        ToggleShowHolidaysCn,
+        ToggleShowAlmanac,
+        ToggleAlmanacDetail,
         ToggleCategory(str),
         ShowAllCategories,
         SetSearchQuery(str),
@@ -137,8 +141,10 @@ widget App {
         mini_weekdays => weekdays_header(.store.week_start)
         full_weekdays => weekdays_long_header(.store.week_start)
         mini_cells => build_mini_grid(.store.year, .store.month, .store.today, .store.selected_date, .store.week_start, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
-        month_cells => build_month_grid(.store.view_mode, .store.year, .store.month, .store.today, .store.selected_date, .store.week_start, .store.show_week_numbers, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
-        week_cols => build_week_columns(.store.view_mode, .store.selected_ymd, .store.today, .store.selected_date, .store.week_start, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
+        month_cells => build_month_grid(.store.view_mode, .store.year, .store.month, .store.today, .store.selected_date, .store.week_start, .store.show_week_numbers, .store.show_lunar, .store.show_holidays_cn, .store.holiday_override_spec, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
+        week_cols => build_week_columns(.store.view_mode, .store.selected_ymd, .store.today, .store.selected_date, .store.week_start, .store.show_lunar, .store.show_holidays_cn, .store.holiday_override_spec, .store.month_events, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
+        sel_lunar_text => selected_lunar_text(.store.show_lunar, .store.selected_ymd)
+        sel_almanac => selected_almanac(.store.show_almanac, .store.selected_ymd)
         visible_day_events => build_display_events(true, .store.day_events, .store.today, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
         agenda_month_events => build_display_events(.store.view_mode == "agenda" && .store.search_active == false, .store.month_events, .store.today, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
         agenda_search_events => build_display_events(.store.view_mode == "agenda" && .store.search_active, .store.search_results, .store.today, .store.cat_work, .store.cat_meeting, .store.cat_personal, .store.cat_important, .store.cat_focus)
@@ -507,6 +513,49 @@ widget App {
                                                 style: chip_off
                                             }
                                         }
+                                        text "历法与老黄历" { style: form_label }
+                                        row {
+                                            style: "w-full flex-wrap gap-1.5"
+                                            if .store.show_lunar {
+                                                button "农历/节气：开" {
+                                                    onclick: .ToggleShowLunar
+                                                    variant: "ghost"
+                                                    style: chip_on
+                                                }
+                                            } else {
+                                                button "农历/节气：关" {
+                                                    onclick: .ToggleShowLunar
+                                                    variant: "ghost"
+                                                    style: chip_off
+                                                }
+                                            }
+                                            if .store.show_holidays_cn {
+                                                button "休/班角标：开" {
+                                                    onclick: .ToggleShowHolidaysCn
+                                                    variant: "ghost"
+                                                    style: chip_on
+                                                }
+                                            } else {
+                                                button "休/班角标：关" {
+                                                    onclick: .ToggleShowHolidaysCn
+                                                    variant: "ghost"
+                                                    style: chip_off
+                                                }
+                                            }
+                                            if .store.show_almanac {
+                                                button "老黄历宜忌：开" {
+                                                    onclick: .ToggleShowAlmanac
+                                                    variant: "ghost"
+                                                    style: chip_on
+                                                }
+                                            } else {
+                                                button "老黄历宜忌：关" {
+                                                    onclick: .ToggleShowAlmanac
+                                                    variant: "ghost"
+                                                    style: chip_off
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -592,22 +641,48 @@ widget App {
                                                     month_cell_idle
                                                 }
                                                 row {
-                                                    style: "w-full items-center justify-between"
-                                                    button cell.label {
-                                                        onclick: .SelectDay(cell.date, cell.ymd)
-                                                        variant: "ghost"
-                                                        style: if cell.is_selected {
-                                                            day_badge_sel
-                                                        } else if cell.is_other_month {
-                                                            day_badge_other
-                                                        } else if cell.is_today {
-                                                            day_badge_today
-                                                        } else {
-                                                            day_badge_idle
+                                                    style: "w-full items-center justify-between gap-1"
+                                                    row {
+                                                        style: "w-auto items-center gap-1 min-w-0"
+                                                        button cell.label {
+                                                            onclick: .SelectDay(cell.date, cell.ymd)
+                                                            variant: "ghost"
+                                                            style: if cell.is_selected {
+                                                                day_badge_sel
+                                                            } else if cell.is_other_month {
+                                                                day_badge_other
+                                                            } else if cell.is_today {
+                                                                day_badge_today
+                                                            } else {
+                                                                day_badge_idle
+                                                            }
+                                                        }
+                                                        if cell.lunar_label != "" {
+                                                            text cell.lunar_label {
+                                                                style: if cell.lunar_highlight {
+                                                                    "text-[10px] font-medium text-primary/90 truncate"
+                                                                } else if cell.is_other_month {
+                                                                    "text-[10px] text-muted-foreground/35 truncate"
+                                                                } else {
+                                                                    "text-[10px] text-muted-foreground/70 truncate"
+                                                                }
+                                                            }
                                                         }
                                                     }
-                                                    if cell.week_num != "" {
-                                                        text cell.week_num { style: "text-[10px] text-muted-foreground/60 font-medium" }
+                                                    row {
+                                                        style: "w-auto items-center gap-1 shrink-0"
+                                                        if cell.holiday_badge != "" {
+                                                            text cell.holiday_badge {
+                                                                style: if cell.holiday_kind == "rest" {
+                                                                    "text-[9px] font-semibold px-1 py-0 rounded bg-emerald-500/15 text-emerald-500"
+                                                                } else {
+                                                                    "text-[9px] font-semibold px-1 py-0 rounded bg-rose-500/15 text-rose-400"
+                                                                }
+                                                            }
+                                                        }
+                                                        if cell.week_num != "" {
+                                                            text cell.week_num { style: "text-[10px] text-muted-foreground/60 font-medium" }
+                                                        }
                                                     }
                                                 }
                                                 if cell.ev1_text != "" {
@@ -656,7 +731,23 @@ widget App {
                                                     style: "h-6 w-6 p-0 border-0 rounded text-xs text-muted-foreground hover:text-primary hover:bg-primary/10"
                                                 }
                                             }
-                                            text f"${wcol.short_date} · ${wcol.event_count} 项" { style: "text-[11px] text-muted-foreground" }
+                                            row {
+                                                style: "w-full items-center justify-between gap-1"
+                                                if wcol.lunar_label != "" {
+                                                    text f"${wcol.short_date} · ${wcol.lunar_label}" { style: "text-[11px] text-muted-foreground truncate" }
+                                                } else {
+                                                    text f"${wcol.short_date} · ${wcol.event_count} 项" { style: "text-[11px] text-muted-foreground" }
+                                                }
+                                                if wcol.holiday_badge != "" {
+                                                    text wcol.holiday_badge {
+                                                        style: if wcol.holiday_kind == "rest" {
+                                                            "text-[9px] font-semibold px-1 py-0 rounded bg-emerald-500/15 text-emerald-500 shrink-0"
+                                                        } else {
+                                                            "text-[9px] font-semibold px-1 py-0 rounded bg-rose-500/15 text-rose-400 shrink-0"
+                                                        }
+                                                    }
+                                                }
+                                            }
                                             if wcol.event_count == 0 {
                                                 text "空闲" { style: "text-xs text-muted-foreground/50 py-6 text-center" }
                                             }
@@ -873,10 +964,69 @@ widget App {
                         style: "w-[280px] shrink-0 bg-card border-l border-border p-3 gap-3"
 
                         // Selected-day events header
-                        row {
-                            style: "w-full items-center justify-between gap-2"
-                            text f"${.store.selected_date} 的事件" { style: "text-xs font-semibold text-foreground uppercase tracking-wider" }
-                            text f"${.visible_day_events.len()} 条" { style: caption_text }
+                        col {
+                            style: "w-full gap-0.5"
+                            row {
+                                style: "w-full items-center justify-between gap-2"
+                                text f"${.store.selected_date} 的事件" { style: "text-xs font-semibold text-foreground uppercase tracking-wider" }
+                                text f"${.visible_day_events.len()} 条" { style: caption_text }
+                            }
+                            if .store.show_lunar && .sel_lunar_text != "" {
+                                text .sel_lunar_text { style: "text-[11px] text-muted-foreground" }
+                            }
+                        }
+
+                        // Optional minimalist Chinese Almanac card (opt-in via show_almanac preference)
+                        if .store.show_almanac && .sel_almanac.ok {
+                            col {
+                                style: "w-full p-2.5 bg-background border border-border rounded-xl gap-1.5"
+                                row {
+                                    style: "w-full items-center justify-between gap-1"
+                                    text f"${.sel_almanac.gz_line} · ${.sel_almanac.nayin}" { style: "text-[11px] font-medium text-foreground truncate" }
+                                    text .sel_almanac.huangdao {
+                                        style: if .sel_almanac.is_huangdao {
+                                            "text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 shrink-0"
+                                        } else {
+                                            "text-[10px] font-medium px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0"
+                                        }
+                                    }
+                                }
+                                row {
+                                    style: "w-full items-start gap-1.5"
+                                    text "宜" { style: "text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-500 shrink-0" }
+                                    text .sel_almanac.yi { style: "text-[11px] text-foreground/90 flex-1" }
+                                }
+                                row {
+                                    style: "w-full items-start gap-1.5"
+                                    text "忌" { style: "text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-400 shrink-0" }
+                                    text .sel_almanac.ji { style: "text-[11px] text-muted-foreground flex-1" }
+                                }
+                                row {
+                                    style: "w-full items-center justify-between pt-0.5"
+                                    text f"${.sel_almanac.jianchu} · ${.sel_almanac.chongsha}" { style: "text-[10px] text-muted-foreground truncate" }
+                                    if .store.almanac_expanded {
+                                        button "收起 ▴" {
+                                            onclick: .ToggleAlmanacDetail
+                                            variant: "ghost"
+                                            style: "h-5 w-auto px-1.5 border-0 text-[10px] text-primary hover:bg-primary/10 rounded shrink-0"
+                                        }
+                                    } else {
+                                        button "详情 ▾" {
+                                            onclick: .ToggleAlmanacDetail
+                                            variant: "ghost"
+                                            style: "h-5 w-auto px-1.5 border-0 text-[10px] text-primary hover:bg-primary/10 rounded shrink-0"
+                                        }
+                                    }
+                                }
+                                if .store.almanac_expanded {
+                                    col {
+                                        style: "w-full pt-1 border-t border-border/60 gap-1"
+                                        text f"方位：${.sel_almanac.jishen}" { style: "text-[10px] text-muted-foreground" }
+                                        text f"彭祖：${.sel_almanac.pengzu}" { style: "text-[10px] text-muted-foreground" }
+                                        text f"时辰：${.sel_almanac.shichen}" { style: "text-[10px] text-muted-foreground" }
+                                    }
+                                }
+                            }
                         }
 
                         // Rich Event Form (create/edit — keeps draft verbatim on failed save)
@@ -987,13 +1137,17 @@ widget App {
                                     style: "gap-1"
                                     text "重复规则" { style: form_label }
                                     row {
-                                        style: "w-full items-center gap-1"
+                                        style: "w-full flex-wrap gap-1"
                                         button "无" { onclick: .FormRecurrence(""), variant: "ghost", style: if .store.f_recurrence == "" { chip_on } else { chip_off } }
                                         button "每天" { onclick: .FormRecurrence("daily"), variant: "ghost", style: if .store.f_recurrence == "daily" { chip_on } else { chip_off } }
                                         button "每周" { onclick: .FormRecurrence("weekly"), variant: "ghost", style: if .store.f_recurrence == "weekly" { chip_on } else { chip_off } }
                                         button "工作日" { onclick: .FormRecurrence("weekdays"), variant: "ghost", style: if .store.f_recurrence == "weekdays" { chip_on } else { chip_off } }
                                         button "每月" { onclick: .FormRecurrence("monthly"), variant: "ghost", style: if .store.f_recurrence == "monthly" { chip_on } else { chip_off } }
                                         button "每年" { onclick: .FormRecurrence("yearly"), variant: "ghost", style: if .store.f_recurrence == "yearly" { chip_on } else { chip_off } }
+                                        button "每年农历" { onclick: .FormRecurrence("lunar_yearly"), variant: "ghost", style: if .store.f_recurrence == "lunar_yearly" { chip_on } else { chip_off } }
+                                    }
+                                    if .store.f_recurrence == "lunar_yearly" {
+                                        text "按农历每年重复（自动适配大小月与闰月）" { style: "text-[10px] text-primary" }
                                     }
                                 }
 
@@ -1186,6 +1340,10 @@ widget App {
         .SetView(vm) -> { store.SetView(vm) }
         .SetWeekStart(ws) -> { store.SetWeekStart(ws) }
         .ToggleWeekNumbers -> { store.ToggleWeekNumbers() }
+        .ToggleShowLunar -> { store.ToggleShowLunar() }
+        .ToggleShowHolidaysCn -> { store.ToggleShowHolidaysCn() }
+        .ToggleShowAlmanac -> { store.ToggleShowAlmanac() }
+        .ToggleAlmanacDetail -> { store.ToggleAlmanacDetail() }
         .ToggleCategory(cat) -> { store.ToggleCategory(cat) }
         .ShowAllCategories -> { store.ShowAllCategories() }
         .SetSearchQuery(q) -> { store.SetSearchQuery(q) }

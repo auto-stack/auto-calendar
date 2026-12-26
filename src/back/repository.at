@@ -392,7 +392,7 @@ pub fn valid_category(c str) bool {
 }
 
 pub fn valid_recurrence(r str) bool {
-    return r == "" || r == "daily" || r == "weekly" || r == "weekdays" || r == "monthly" || r == "yearly"
+    return r == "" || r == "daily" || r == "weekly" || r == "weekdays" || r == "monthly" || r == "yearly" || r == "lunar_yearly" || r == "lunar_yearly_both"
 }
 
 pub fn valid_reminder(m int) bool {
@@ -557,7 +557,7 @@ pub fn preferences_load() str {
     return raw
 }
 
-pub fn preferences_store(week_start str, default_view str, show_week_numbers bool, dark_mode bool, accent_color str) bool {
+pub fn preferences_store_v2(week_start str, default_view str, show_week_numbers bool, dark_mode bool, accent_color str, show_lunar bool, show_holidays_cn bool, show_almanac bool) bool {
     var mk bool = fs_mkdir(store_dir())
     if !mk {
         return false
@@ -570,7 +570,19 @@ pub fn preferences_store(week_start str, default_view str, show_week_numbers boo
     if dark_mode {
         dm_s = "true"
     }
-    var s str = "{\"schema_version\":1,\"week_start\":"
+    var sl_s str = "false"
+    if show_lunar {
+        sl_s = "true"
+    }
+    var sh_s str = "false"
+    if show_holidays_cn {
+        sh_s = "true"
+    }
+    var sa_s str = "false"
+    if show_almanac {
+        sa_s = "true"
+    }
+    var s str = "{\"schema_version\":2,\"week_start\":"
     s = s + enc(week_start)
     s = s + ",\"default_view\":"
     s = s + enc(default_view)
@@ -580,8 +592,37 @@ pub fn preferences_store(week_start str, default_view str, show_week_numbers boo
     s = s + dm_s
     s = s + ",\"accent_color\":"
     s = s + enc(accent_color)
+    s = s + ",\"show_lunar\":"
+    s = s + sl_s
+    s = s + ",\"show_holidays_cn\":"
+    s = s + sh_s
+    s = s + ",\"show_almanac\":"
+    s = s + sa_s
     s = s + "}"
     return write_confirmed(preferences_path(), s)
+}
+
+pub fn preferences_store(week_start str, default_view str, show_week_numbers bool, dark_mode bool, accent_color str) bool {
+    var raw str = preferences_load()
+    var sl bool = true
+    var sh bool = true
+    var sa bool = false
+    if raw != "" {
+        var it = json.parse(raw)
+        var sl_enc str = json.encode(json.get(it, "show_lunar"))
+        if sl_enc == "false" {
+            sl = false
+        }
+        var sh_enc str = json.encode(json.get(it, "show_holidays_cn"))
+        if sh_enc == "false" {
+            sh = false
+        }
+        var sa_enc str = json.encode(json.get(it, "show_almanac"))
+        if sa_enc == "true" {
+            sa = true
+        }
+    }
+    return preferences_store_v2(week_start, default_view, show_week_numbers, dark_mode, accent_color, sl, sh, sa)
 }
 
 pub fn ics_escape(s str) str {
@@ -1373,4 +1414,636 @@ fn delete_confirmed(p str) bool {
     }
     fs.delete(p)
     return !fs_exists(p)
+}
+
+// ═══════════════════════════════════════════════════════════
+// calendar.fpack/1: System-level FeaturePack policy & receipts
+// ═══════════════════════════════════════════════════════════
+
+pub fn fp_policy_path() str {
+    var ov str = env.get("CALENDAR_FP_POLICY")
+    if ov != "" {
+        return ov
+    }
+    return data_root() + "/fp-policy.json"
+}
+
+pub fn fp_receipts_path() str {
+    return store_dir() + "/fp-receipts.json"
+}
+
+fn fp_str_in_array(arr_json str, target str) bool {
+    if !json_ok(arr_json) {
+        return false
+    }
+    var arr = json.parse(arr_json)
+    var enc_s str = json.encode(arr)
+    if !enc_s.starts_with("[") {
+        return false
+    }
+    var n int = json.len(arr)
+    var i int = 0
+    while i < n {
+        var el = json.get_at(arr, i)
+        if json.as_string(el) == target {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+pub fn fp_authorize(cred str, interface_version str, op str, scope str, need_scope bool) str {
+    if interface_version != "calendar.fpack/1" {
+        return "{\"ok\":false,\"err_code\":\"unsupported_version\",\"err_detail\":\"expected calendar.fpack/1\"}"
+    }
+    if cred.trim() == "" {
+        return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"missing credential\"}"
+    }
+    var pp str = fp_policy_path()
+    if !fs_exists(pp) || fs.is_dir(pp) {
+        return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"policy file absent\"}"
+    }
+    var raw str = fs.read_text(pp)
+    if raw.trim() == "" || !json_ok(raw) {
+        return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"invalid policy\"}"
+    }
+    var doc = json.parse(raw)
+    var entries = json.get(doc, "entries")
+    var e_enc str = json.encode(entries)
+    if !e_enc.starts_with("[") {
+        return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"invalid policy entries\"}"
+    }
+    var n int = json.len(entries)
+    var i int = 0
+    while i < n {
+        var ent = json.get_at(entries, i)
+        var ec str = json.as_string(json.get(ent, "cred"))
+        if ec == cred {
+            var principal str = json.as_string(json.get(ent, "principal"))
+            if principal.trim() == "" {
+                return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"missing principal\"}"
+            }
+            var ops_js str = json.encode(json.get(ent, "operations"))
+            if !fp_str_in_array(ops_js, op) {
+                return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"operation not permitted: " + op + "\"}"
+            }
+            var scopes_js str = json.encode(json.get(ent, "scopes"))
+            if need_scope {
+                if scope.trim() == "" {
+                    return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"empty scope\"}"
+                }
+                if !fp_str_in_array(scopes_js, scope) {
+                    return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"scope not permitted: " + scope + "\"}"
+                }
+            }
+            return "{\"ok\":true,\"principal\":" + enc(principal) + ",\"scopes\":" + scopes_js + "}"
+        }
+        i = i + 1
+    }
+    return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"unknown credential\"}"
+}
+
+fn fp_load_receipts_raw() str {
+    var rp str = fp_receipts_path()
+    if !fs_exists(rp) || fs.is_dir(rp) {
+        return "[]"
+    }
+    var raw str = fs.read_text(rp)
+    if !json_ok(raw) {
+        return "[]"
+    }
+    var arr = json.parse(raw)
+    var enc_s str = json.encode(arr)
+    if !enc_s.starts_with("[") {
+        return "[]"
+    }
+    return enc_s
+}
+
+pub fn fp_receipt_find(principal str, op_id str) str {
+    var raw str = fp_load_receipts_raw()
+    var arr = json.parse(raw)
+    var n int = json.len(arr)
+    var i int = 0
+    while i < n {
+        var el = json.get_at(arr, i)
+        if json.as_string(json.get(el, "principal")) == principal && json.as_string(json.get(el, "operation_id")) == op_id {
+            return json.encode(el)
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+pub fn fp_receipt_lookup(principal str, op_id str, payload_hash str) str {
+    var found str = fp_receipt_find(principal, op_id)
+    if found == "" {
+        return ""
+    }
+    var el = json.parse(found)
+    if json.as_string(json.get(el, "payload_hash")) != payload_hash {
+        return "CONFLICT"
+    }
+    return found
+}
+
+pub fn fp_receipt_record(principal str, op_id str, op_kind str, payload_hash str, event_id str, rev int, scope str) bool {
+    if !fs_mkdir(store_dir()) {
+        return false
+    }
+    var raw str = fp_load_receipts_raw()
+    var rec str = "{\"principal\":" + enc(principal) + ",\"operation_id\":" + enc(op_id) + ",\"op_kind\":" + enc(op_kind) + ",\"payload_hash\":" + enc(payload_hash) + ",\"event_id\":" + enc(event_id) + ",\"rev\":" + num(rev) + ",\"scope\":" + enc(scope) + "}"
+    var next_arr str = array_append(raw, rec)
+    return write_confirmed(fp_receipts_path(), next_arr)
+}
+
+// ═══════════════════════════════════════════════════════════
+// CALENDAR-005 (v0.2.0): Offline Lunar Calendar (1900–2100),
+// 24 Solar Terms, CN Statutory Holidays (+ hot-reload override),
+// and Classic Chinese Almanac (老黄历)
+// ═══════════════════════════════════════════════════════════
+
+fn r_idiv(a int, b int) int {
+    var r int = a % b
+    var q int = (a - r) / b
+    if r != 0 && ((r < 0) != (b < 0)) {
+        q = q - 1
+    }
+    return q
+}
+
+fn r_ymd_serial(yy int, mm int, dd int) int {
+    var y int = yy
+    if mm <= 2 {
+        y = y - 1
+    }
+    var era int = r_idiv(y, 400)
+    var yoe int = y - era * 400
+    var mp int = mm - 3
+    if mm <= 2 {
+        mp = mm + 9
+    }
+    var doy int = r_idiv(153 * mp + 2, 5) + dd - 1
+    var doe int = yoe * 365 + r_idiv(yoe, 4) - r_idiv(yoe, 100) + doy
+    return era * 146097 + doe - 719468
+}
+
+fn r_serial_ymd(serial int) int {
+    var z int = serial + 719468
+    var era int = r_idiv(z, 146097)
+    var doe int = z - era * 146097
+    var yoe int = r_idiv(doe - r_idiv(doe, 1460) + r_idiv(doe, 36524) - r_idiv(doe, 146096), 365)
+    var y int = yoe + era * 400
+    var doy int = doe - (365 * yoe + r_idiv(yoe, 4) - r_idiv(yoe, 100))
+    var mp int = r_idiv(5 * doy + 2, 153)
+    var d int = doy - r_idiv(153 * mp + 2, 5) + 1
+    var m int = mp + 3
+    if mp >= 10 {
+        m = mp - 9
+    }
+    if m <= 2 {
+        y = y + 1
+    }
+    return y * 10000 + m * 100 + d
+}
+
+fn r_lunar_code(ly int) int {
+    if ly < 1900 || ly > 2100 {
+        return 0
+    }
+    let tbl List<int> = [
+        19416, 19168, 42352, 21717, 53856, 55632, 91476, 22176, 39632, 21970,
+        19168, 42422, 42192, 53840, 119381, 46400, 54944, 44450, 38320, 84343,
+        18800, 42160, 46261, 27216, 27968, 109396, 11104, 38256, 21234, 18800,
+        25958, 54432, 59984, 28309, 23248, 11104, 100067, 37600, 116951, 51536,
+        54432, 120998, 46416, 22176, 107956, 9680, 37584, 53938, 43344, 46423,
+        27808, 46416, 86869, 19872, 42416, 83315, 21168, 43432, 59728, 27296,
+        44710, 43856, 19296, 43748, 42352, 21088, 62051, 55632, 23383, 22176,
+        38608, 19925, 19152, 42192, 54484, 53840, 54616, 46400, 46752, 103846,
+        38320, 18864, 43380, 42160, 45690, 27216, 27968, 44870, 43872, 38256,
+        19189, 18800, 25776, 29859, 59984, 27480, 21952, 43872, 38613, 37600,
+        51552, 55636, 54432, 55888, 30034, 22176, 43959, 9680, 37584, 51893,
+        43344, 46240, 47780, 44368, 21977, 19360, 42416, 86390, 21168, 43312,
+        31060, 27296, 44368, 23378, 19296, 42726, 42208, 53856, 60005, 54576,
+        23200, 30371, 38608, 19195, 19152, 42192, 118966, 53840, 54560, 56645,
+        46496, 22224, 21938, 18864, 42359, 42160, 43600, 111189, 27936, 44448,
+        84835, 37744, 18936, 18800, 25776, 92326, 59984, 27424, 108228, 43744,
+        41696, 53987, 51552, 54615, 54432, 55888, 23893, 22176, 42704, 21972,
+        21200, 43448, 43344, 46240, 46758, 44368, 21920, 43940, 42416, 21168,
+        45683, 26928, 29495, 27296, 44368, 84821, 19296, 42352, 21732, 53600,
+        59752, 54560, 55968, 92838, 22224, 19168, 43476, 41680, 53584, 62034,
+        54560
+    ]
+    return tbl[ly - 1900]
+}
+
+pub fn lunar_leap_month(ly int) int {
+    return r_lunar_code(ly) % 16
+}
+
+pub fn lunar_leap_days(ly int) int {
+    if lunar_leap_month(ly) == 0 {
+        return 0
+    }
+    if r_idiv(r_lunar_code(ly), 65536) % 2 == 1 {
+        return 30
+    }
+    return 29
+}
+
+pub fn lunar_month_days(ly int, lm int) int {
+    if lm < 1 || lm > 12 {
+        return 29
+    }
+    let pows List<int> = [32768, 16384, 8192, 4096, 2048, 1024, 512, 256, 128, 64, 32, 16]
+    var p int = pows[lm - 1]
+    if r_idiv(r_lunar_code(ly), p) % 2 == 1 {
+        return 30
+    }
+    return 29
+}
+
+fn r_lunar_year_days(ly int) int {
+    var info int = r_lunar_code(ly)
+    var total int = 348
+    var rem int = r_idiv(info, 16)
+    var i int = 0
+    while i < 12 {
+        total = total + (rem % 2)
+        rem = r_idiv(rem, 2)
+        i = i + 1
+    }
+    return total + lunar_leap_days(ly)
+}
+
+pub fn lunar_pack(yy int, mm int, dd int) int {
+    if yy < 1900 || yy > 2100 || mm < 1 || mm > 12 || dd < 1 || dd > 31 {
+        return 0
+    }
+    var base_s int = r_ymd_serial(1900, 1, 31)
+    var target_s int = r_ymd_serial(yy, mm, dd)
+    var offset int = target_s - base_s
+    if offset < 0 {
+        return 0
+    }
+    var ly int = 1900
+    while ly < 2100 {
+        var yd int = r_lunar_year_days(ly)
+        if offset < yd {
+            break
+        }
+        offset = offset - yd
+        ly = ly + 1
+    }
+    var lm_leap int = lunar_leap_month(ly)
+    var lm int = 1
+    while lm <= 12 {
+        var md int = lunar_month_days(ly, lm)
+        if offset < md {
+            return ly * 100000 + lm * 100 + (offset + 1)
+        }
+        offset = offset - md
+        if lm == lm_leap {
+            var lpd int = lunar_leap_days(ly)
+            if offset < lpd {
+                return ly * 100000 + 10000 + lm * 100 + (offset + 1)
+            }
+            offset = offset - lpd
+        }
+        lm = lm + 1
+    }
+    return ly * 100000 + 1229
+}
+
+pub fn lunar_to_ymd(ly int, lm int, ld int, is_leap bool) int {
+    if ly < 1900 || ly > 2100 || lm < 1 || lm > 12 || ld < 1 {
+        return 0
+    }
+    var offset int = 0
+    var y int = 1900
+    while y < ly {
+        offset = offset + r_lunar_year_days(y)
+        y = y + 1
+    }
+    var lm_leap int = lunar_leap_month(ly)
+    var m int = 1
+    while m < lm {
+        offset = offset + lunar_month_days(ly, m)
+        if m == lm_leap {
+            offset = offset + lunar_leap_days(ly)
+        }
+        m = m + 1
+    }
+    var max_d int = lunar_month_days(ly, lm)
+    if is_leap && lm == lm_leap {
+        offset = offset + max_d
+        max_d = lunar_leap_days(ly)
+    }
+    var d int = ld
+    if d > max_d {
+        d = max_d
+    }
+    var base_s int = r_ymd_serial(1900, 1, 31)
+    return r_serial_ymd(base_s + offset + (d - 1))
+}
+
+fn r_solar_term_day(yy int, idx int) int {
+    let info List<int> = [
+        0, 21208, 42467, 63836, 85337, 107014, 128867, 150921,
+        173149, 195551, 218072, 240693, 263343, 285989, 308563, 331033,
+        353350, 375494, 397447, 419210, 440795, 462224, 483532, 504758
+    ]
+    var dy int = yy - 1900
+    var mins int = dy * 525948 + r_idiv(dy * 766, 1000) + info[idx] + 125
+    var days int = r_idiv(mins, 1440)
+    var base_s int = r_ymd_serial(1900, 1, 6)
+    return r_serial_ymd(base_s + days)
+}
+
+pub fn solar_term_of(yy int, mm int, dd int) str {
+    if yy < 1900 || yy > 2100 || mm < 1 || mm > 12 {
+        return ""
+    }
+    let names List<str> = [
+        "小寒", "大寒", "立春", "雨水", "惊蛰", "春分", "清明", "谷雨",
+        "立夏", "小满", "芒种", "夏至", "小暑", "大暑", "立秋", "处暑",
+        "白露", "秋分", "寒露", "霜降", "立冬", "小雪", "大雪", "冬至"
+    ]
+    var target int = yy * 10000 + mm * 100 + dd
+    var idx0 int = (mm - 1) * 2
+    if r_solar_term_day(yy, idx0) == target {
+        return names[idx0]
+    }
+    if r_solar_term_day(yy, idx0 + 1) == target {
+        return names[idx0 + 1]
+    }
+    return ""
+}
+
+fn r_lunar_month_zh(lm int, is_leap bool) str {
+    let names List<str> = ["正月", "二月", "三月", "四月", "五月", "六月", "七月", "八月", "九月", "十月", "冬月", "腊月"]
+    if lm < 1 || lm > 12 {
+        return ""
+    }
+    if is_leap {
+        return "闰" + names[lm - 1]
+    }
+    return names[lm - 1]
+}
+
+fn r_lunar_day_zh(ld int) str {
+    let names List<str> = [
+        "初一", "初二", "初三", "初四", "初五", "初六", "初七", "初八", "初九", "初十",
+        "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十",
+        "廿一", "廿二", "廿三", "廿四", "廿五", "廿六", "廿七", "廿八", "廿九", "三十"
+    ]
+    if ld < 1 || ld > 30 {
+        return ""
+    }
+    return names[ld - 1]
+}
+
+fn r_gan(idx int) str {
+    let g List<str> = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸"]
+    return g[(idx % 10 + 10) % 10]
+}
+
+fn r_zhi(idx int) str {
+    let z List<str> = ["子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥"]
+    return z[(idx % 12 + 12) % 12]
+}
+
+fn r_zodiac(idx int) str {
+    let a List<str> = ["鼠", "牛", "虎", "兔", "龙", "蛇", "马", "羊", "猴", "鸡", "狗", "猪"]
+    return a[(idx % 12 + 12) % 12]
+}
+
+fn r_gz(idx60 int) str {
+    var n int = (idx60 % 60 + 60) % 60
+    return r_gan(n % 10) + r_zhi(n % 12)
+}
+
+fn r_nayin(idx60 int) str {
+    let tbl List<str> = [
+        "海中金", "炉中火", "大林木", "路旁土", "剑锋金",
+        "山头火", "涧下水", "城头土", "白蜡金", "杨柳木",
+        "泉中水", "屋上土", "霹雳火", "松柏木", "长流水",
+        "沙中金", "山下火", "平地木", "壁上土", "金箔金",
+        "覆灯火", "天河水", "大驿土", "钗钏金", "桑柘木",
+        "大溪水", "沙中土", "天上火", "石榴木", "大海水"
+    ]
+    var n int = r_idiv((idx60 % 60 + 60) % 60, 2)
+    return tbl[n]
+}
+
+pub fn holidays_builtin_spec(year int) str {
+    if year == 2025 {
+        return "20250101:R:元旦;20250126:W:春节调休;20250128:R:春节;20250129:R:春节;20250130:R:春节;20250131:R:春节;20250201:R:春节;20250202:R:春节;20250203:R:春节;20250204:R:春节;20250208:W:春节调休;20250404:R:清明;20250405:R:清明;20250406:R:清明;20250427:W:劳动节调休;20250501:R:劳动节;20250502:R:劳动节;20250503:R:劳动节;20250504:R:劳动节;20250505:R:劳动节;20250531:R:端午;20250601:R:端午;20250602:R:端午;20250928:W:国庆调休;20251001:R:国庆;20251002:R:国庆;20251003:R:国庆;20251004:R:国庆;20251005:R:国庆;20251006:R:中秋;20251007:R:国庆;20251008:R:国庆;20251011:W:国庆调休;"
+    }
+    if year == 2026 {
+        return "20260101:R:元旦;20260102:R:元旦;20260103:R:元旦;20260104:W:元旦调休;20260214:W:春节调休;20260215:R:春节;20260216:R:春节;20260217:R:春节;20260218:R:春节;20260219:R:春节;20260220:R:春节;20260221:R:春节;20260222:R:春节;20260223:R:春节;20260228:W:春节调休;20260404:R:清明;20260405:R:清明;20260406:R:清明;20260501:R:劳动节;20260502:R:劳动节;20260503:R:劳动节;20260504:R:劳动节;20260505:R:劳动节;20260509:W:劳动节调休;20260619:R:端午;20260620:R:端午;20260621:R:端午;20260920:W:国庆调休;20260925:R:中秋;20260926:R:中秋;20260927:R:中秋;20261001:R:国庆;20261002:R:国庆;20261003:R:国庆;20261004:R:国庆;20261005:R:国庆;20261006:R:国庆;20261007:R:国庆;20261010:W:国庆调休;"
+    }
+    if year == 2027 {
+        return "20270101:R:元旦;20270102:R:元旦;20270103:R:元旦;20270205:R:春节;20270206:R:春节;20270207:R:春节;20270208:R:春节;20270209:R:春节;20270210:R:春节;20270211:R:春节;20270403:R:清明;20270404:R:清明;20270405:R:清明;20270501:R:劳动节;20270502:R:劳动节;20270503:R:劳动节;20270504:R:劳动节;20270505:R:劳动节;20270609:R:端午;20270610:R:端午;20270611:R:端午;20270915:R:中秋;20271001:R:国庆;20271002:R:国庆;20271003:R:国庆;20271004:R:国庆;20271005:R:国庆;20271006:R:国庆;20271007:R:国庆;"
+    }
+    return ""
+}
+
+// Fail-closed loader for optional <data_root>/holidays/cn-YYYY.json override.
+// Returns "" if absent, "__corrupt__" if present but invalid, or "YYYYMMDD:R:name;..." if valid.
+pub fn holidays_override_load(year int) str {
+    var p str = data_root() + "/holidays/cn-" + num(year) + ".json"
+    if !fs.exists(p) {
+        return ""
+    }
+    var raw str = fs.read_text(p)
+    if !json_ok(raw) {
+        return "__corrupt__"
+    }
+    var doc = json.parse(raw)
+    var days = json.get(doc, "days")
+    var enc_days str = json.encode(days)
+    if !enc_days.starts_with("[") {
+        return "__corrupt__"
+    }
+    var n int = json.len(days)
+    var out str = ""
+    var i int = 0
+    while i < n {
+        var el = json.get_at(days, i)
+        var dt str = json.as_string(json.get(el, "date"))
+        var kd str = json.as_string(json.get(el, "kind"))
+        var nm str = json.as_string(json.get(el, "name"))
+        if !is_valid_date(dt) {
+            return "__corrupt__"
+        }
+        if kd != "rest" && kd != "work" {
+            return "__corrupt__"
+        }
+        var ymd int = date_ymd_at(dt, 0)
+        var code str = "R"
+        if kd == "work" {
+            code = "W"
+        }
+        out = out + num(ymd) + ":" + code + ":" + nm + ";"
+        i = i + 1
+    }
+    return out
+}
+
+pub fn holiday_kind_from_spec(rules str, ymd int) str {
+    var kr str = num(ymd) + ":R:"
+    if rules.contains(kr) {
+        return "rest"
+    }
+    var kw str = num(ymd) + ":W:"
+    if rules.contains(kw) {
+        return "work"
+    }
+    return ""
+}
+
+pub fn lunar_day_json(yy int, mm int, dd int) str {
+    var pack int = lunar_pack(yy, mm, dd)
+    if pack <= 0 {
+        return ""
+    }
+    var ly int = r_idiv(pack, 100000)
+    var is_leap bool = r_idiv(pack % 100000, 10000) == 1
+    var lm int = r_idiv(pack % 10000, 100)
+    var ld int = pack % 100
+    var y_idx int = ((ly - 4) % 60 + 60) % 60
+    var cur_ymd int = yy * 10000 + mm * 100 + dd
+    var lichun_ymd int = r_solar_term_day(yy, 2)
+    var sy_gz int = ((yy - 4) % 60 + 60) % 60
+    if cur_ymd < lichun_ymd {
+        sy_gz = ((yy - 5) % 60 + 60) % 60
+    }
+    var jie_ymd int = r_solar_term_day(yy, (mm - 1) * 2)
+    var sm int = (mm + 9) % 12
+    if cur_ymd >= jie_ymd {
+        sm = (mm + 10) % 12
+    }
+    var m_zhi int = (sm + 2) % 12
+    var m_gan int = ((sy_gz % 5) * 2 + 2 + sm) % 10
+    var gz_m str = r_gan(m_gan) + r_zhi(m_zhi)
+    var offset int = r_ymd_serial(yy, mm, dd) - r_ymd_serial(1900, 1, 31)
+    var d_gz_idx int = ((40 + offset) % 60 + 60) % 60
+    var d_gan int = d_gz_idx % 10
+    var d_zhi int = d_gz_idx % 12
+    var gz_d str = r_gz(d_gz_idx)
+    var nayin str = r_nayin(d_gz_idx)
+    var jc_idx int = (d_zhi - m_zhi + 12) % 12
+    let jc_names List<str> = ["建", "除", "满", "平", "定", "执", "破", "危", "成", "收", "开", "闭"]
+    let ql_starts List<int> = [8, 10, 0, 2, 4, 6, 8, 10, 0, 2, 4, 6]
+    var ts_idx int = (d_zhi - ql_starts[m_zhi] + 12) % 12
+    let ts_names List<str> = ["青龙", "明堂", "天刑", "朱雀", "金匮", "天德", "白虎", "玉堂", "天牢", "玄武", "司命", "勾陈"]
+    let ts_good List<int> = [1, 1, 0, 0, 1, 1, 0, 1, 0, 0, 1, 0]
+    var is_hd bool = ts_good[ts_idx] == 1
+    var hd_label str = ts_names[ts_idx] + " · 黑道日"
+    if is_hd {
+        hd_label = ts_names[ts_idx] + " · 黄道吉日"
+    }
+    let yi_tbl List<str> = [
+        "出行 · 赴任 · 祈福 · 会友 · 启新",
+        "扫除 · 沐浴 · 治病 · 解除 · 断舍离",
+        "祭祀 · 祈福 · 签约 · 纳财 · 宴请",
+        "修造 · 涂泥 · 整理 · 归档 · 蓄力",
+        "会友 · 订盟 · 签约 · 交易 · 规划",
+        "祭祀 · 签约 · 捉贼 · 复盘 · 纳财",
+        "求医 · 破屋 · 拆除 · 清理旧项",
+        "祭祀 · 祈福 · 安床 · 静思 · 读书",
+        "开业 · 签约 · 嫁娶 · 出行 · 交易 · 落成",
+        "纳财 · 收获 · 盘点 · 储蓄 · 入仓",
+        "开业 · 出行 · 嫁娶 · 签约 · 动土 · 搬迁",
+        "筑堤 · 补垣 · 静养 · 复盘 · 闭关"
+    ]
+    let ji_tbl List<str> = [
+        "动土 · 开仓 · 远行船渡",
+        "嫁娶 · 远行 · 赴任 · 开市",
+        "动土 · 词讼 · 赴任 · 求医",
+        "嫁娶 · 移徙 · 开市 · 安葬",
+        "词讼 · 出行 · 动土 · 争执",
+        "搬迁 · 出行 · 开仓 · 借贷",
+        "开业 · 嫁娶 · 签约 · 搬迁 · 重要决策",
+        "登高 · 行船 · 动土 · 冒险",
+        "词讼 · 争执 · 借贷",
+        "破土 · 远行 · 放债 · 安葬",
+        "破土 · 安葬 · 词讼",
+        "开业 · 搬迁 · 嫁娶 · 出行"
+    ]
+    var chong_zhi int = (d_zhi + 6) % 12
+    var chong_gan int = (d_gan + 4) % 10
+    let sha_tbl List<str> = ["南", "东", "北", "西", "南", "东", "北", "西", "南", "东", "北", "西"]
+    var chongsha str = "冲" + r_zodiac(chong_zhi) + "(" + r_gan(chong_gan) + r_zhi(chong_zhi) + ") 煞" + sha_tbl[d_zhi]
+    let xi_tbl List<str> = ["东北", "西北", "西南", "正南", "东南", "东北", "西北", "西南", "正南", "东南"]
+    let cai_tbl List<str> = ["东北", "东北", "西南", "西南", "正北", "正北", "正东", "正东", "正南", "正南"]
+    let fu_tbl List<str> = ["东南", "东南", "正东", "正东", "正北", "正北", "西南", "西南", "西北", "西北"]
+    var jishen str = "喜神" + xi_tbl[d_gan] + " · 财神" + cai_tbl[d_gan] + " · 福神" + fu_tbl[d_gan]
+    let pz_gan List<str> = [
+        "甲不开仓财物耗散", "乙不栽植千株不长", "丙不修灶必见灾殃", "丁不剃头头必生疮", "戊不受田田主不祥",
+        "己不破券二比并亡", "庚不经络织机虚张", "辛不合酱主人不尝", "壬不泱水更难提防", "癸不词讼理弱敌强"
+    ]
+    let pz_zhi List<str> = [
+        "子不问卜自惹祸殃", "丑不冠带主不还乡", "寅不祭祀神鬼不尝", "卯不穿井水泉不香",
+        "辰不哭泣必主重丧", "巳不远行财物伏藏", "午不苫盖屋主更张", "未不服药毒气入肠",
+        "申不安床鬼祟入房", "酉不宴客醉坐颠狂", "戌不吃犬作怪上床", "亥不嫁娶不利新郎"
+    ]
+    var pengzu str = pz_gan[d_gan] + " · " + pz_zhi[d_zhi]
+    var sc_start int = ql_starts[d_zhi]
+    var sc_out str = ""
+    var h int = 0
+    while h < 12 {
+        var sc_ts int = (h - sc_start + 12) % 12
+        var tag str = "凶"
+        if ts_good[sc_ts] == 1 {
+            tag = "吉"
+        }
+        if h > 0 {
+            sc_out = sc_out + " "
+        }
+        sc_out = sc_out + r_zhi(h) + tag
+        h = h + 1
+    }
+    var st str = solar_term_of(yy, mm, dd)
+    var m_zh str = r_lunar_month_zh(lm, is_leap)
+    var d_zh str = r_lunar_day_zh(ld)
+    var full str = r_gz(y_idx) + r_zodiac(y_idx % 12) + "年 " + m_zh + d_zh
+    var leap_s str = "false"
+    if is_leap {
+        leap_s = "true"
+    }
+    var hd_s str = "false"
+    if is_hd {
+        hd_s = "true"
+    }
+    var ov str = holidays_override_load(yy)
+    var hspec str = holidays_builtin_spec(yy)
+    if ov != "" && ov != "__corrupt__" {
+        hspec = ov
+    }
+    var hkind str = holiday_kind_from_spec(hspec, cur_ymd)
+    var s str = "{\"lunar_year\":" + num(ly)
+    s = s + ",\"lunar_month\":" + num(lm)
+    s = s + ",\"lunar_day\":" + num(ld)
+    s = s + ",\"is_leap_month\":" + leap_s
+    s = s + ",\"lunar_month_zh\":" + enc(m_zh)
+    s = s + ",\"lunar_day_zh\":" + enc(d_zh)
+    s = s + ",\"lunar_full\":" + enc(full)
+    s = s + ",\"solar_term\":" + enc(st)
+    s = s + ",\"holiday_kind\":" + enc(hkind)
+    s = s + ",\"gz_line\":" + enc(r_gz(sy_gz) + "年 " + gz_m + "月 " + gz_d + "日")
+    s = s + ",\"nayin\":" + enc(nayin)
+    s = s + ",\"jianchu\":" + enc(jc_names[jc_idx] + "执位")
+    s = s + ",\"huangdao\":" + enc(hd_label)
+    s = s + ",\"is_huangdao\":" + hd_s
+    s = s + ",\"yi\":" + enc(yi_tbl[jc_idx])
+    s = s + ",\"ji\":" + enc(ji_tbl[jc_idx])
+    s = s + ",\"chongsha\":" + enc(chongsha)
+    s = s + ",\"jishen\":" + enc(jishen)
+    s = s + ",\"pengzu\":" + enc(pengzu)
+    s = s + ",\"shichen\":" + enc(sc_out)
+    s = s + "}"
+    return s
 }

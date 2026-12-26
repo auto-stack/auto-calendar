@@ -1,6 +1,6 @@
 # AutoCalendar v0.2.0 路线设计：离线农历、节气、法定调休、农历重复与可选老黄历
 
-> 状态：**规划设计（Planned · v0.2.0 / CALENDAR-005）**。本文件定义下一里程碑的产品边界、历法架构与数据结构，**不代表已实现**。
+> 状态：**已落地验收（Delivered · v0.2.0 / CALENDAR-005，2026-12-26）**。已通过 1900–2100 全量往返验证、5/5 ACE 原生桌面验收、6/6 后端 HTTP 集成测试（含 `test_06_lunar_almanac_holidays_and_lunar_yearly_recurrence`）、Vue 生产构建及 `calendar_flyout` 5/5 单元测试。
 > 关联路线总表：[roadmap-v0.6.md](../roadmap-v0.6.md) · 主产品设计：[01-autocalendar-product-design.md](01-autocalendar-product-design.md) · 时间中枢设计：[03-time-hub-and-calendar-cap.md](03-time-hub-and-calendar-cap.md)。
 
 ---

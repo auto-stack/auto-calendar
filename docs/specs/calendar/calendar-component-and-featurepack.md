@@ -1,6 +1,6 @@
 # Spec：AutoCalendar 通用日历组件包（`calendarfp`）与 FeaturePack 契约
 
-> 状态：active（UI 组件包 `calendarfp 0.1.0` 本轮落地并在 `auto-calendar` 自用验证；`calendar.fpack/1` 受管守护服务与跨应用装配排入后续 AutoOS 装配计划）。
+> 状态：active（UI 组件包 `calendarfp 0.1.0` 与 `calendar.fpack/1` 后端受管接口均已落地，并在 `auto-calendar` 自用及 `auto-todo` Pro v2.0 跨进程联调中通过验收）。
 > 更新：2026-12-25 · 关联设计：[01-autocalendar-product-design.md](../../design/01-autocalendar-product-design.md) · 参照先例：[featurepack-v0.md](../../../../docs/specs/communication/featurepack-v0.md)、[work-items-panel.md](work-items-panel.md)、[date-picker.md](../../../../auto-ui/docs/specs/ui/date-picker.md)。
 
 ---
@@ -111,9 +111,9 @@ src/front/components/
 
 ---
 
-## 5. `calendar.fpack/1` 跨应用服务契约（目标设计，待 AutoOS 受管装配）
+## 5. `calendar.fpack/1` 系统级跨应用服务契约（已实现并跨仓联调）
 
-为支持 AutoNotes、AutoTodo、桌面状态栏弹窗等外部应用安全读写日历数据，定义版本化 FeaturePack 服务契约（沿袭 `notes.fpack/1` 与 `work-items.fpack/1`）：
+为支持 AutoTodo、AutoNotes、桌面状态栏弹窗等外部应用安全读写系统日历数据，定义并实现版本化 FeaturePack 服务契约（沿袭 `notes.fpack/1` 与 `work-items.fpack/1`）：
 
 | 字段 | 契约值 |
 |---|---|
@@ -126,4 +126,10 @@ src/front/components/
 | `permissions.operations` | `query_range`, `quick_create`, `get`, `receipt` |
 | `permissions.scopes` | `calendar:read`, `calendar:write`, `calendar:agenda` |
 
-> 说明：本节 §5 的受管守护进程、策略签发脚本与 `apps.manifest` 消费方凭据注入属于后续 AutoOS 统一装配计划，不作为本轮已交付项宣称。本轮已交付并验证的是 §2–§4 的 `calendarfp 0.1.0` 组件包及 `auto-calendar` 完整应用能力。
+### 5.1 已实现后端端点与安全不变量
+
+- `GET /api/health`、`POST /api/fp/v1/health`：返回 `protocol: "calendar.fpack/1"`、`pack_id: "calendar-fpack"` 与版本信息；
+- `POST /api/fp/v1/query-range`：按日期区间查询并展开重复日程（校验 `query_range` 权限）；
+- `POST /api/fp/v1/quick-create`：校验 `quick_create` 权限、`Idempotency-Key` 幂等回执（持久化于 `store/fp-receipts.json`）、载荷哈希防冲突（`operation_conflict`）与 `recovery_unproven` 拒写保护；
+- `POST /api/fp/v1/get`、`POST /api/fp/v1/receipt`：按事件 ID 或幂等键回读；
+- 鉴权采用 fail-closed `fp-policy.json` 策略文件，策略缺失、凭据不匹配或权限不足一律拒绝。已在 `tests/verify_daily_use_api.py`（`test_05_calendar_fpack_v1_system_service`）与 `auto-todo/tests/verify_pro_workbench_api.py`（`test_04_system_calendar_fpack_live_proxy`）完成单仓与跨进程实时验证。

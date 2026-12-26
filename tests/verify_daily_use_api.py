@@ -418,6 +418,332 @@ class DailyUseApiTest(unittest.TestCase):
         self.assertFalse(imp_blocked["ok"])
         self.assertEqual(imp_blocked["err_code"], "recovery_unproven")
 
+    def test_05_calendar_fpack_v1_system_service(self) -> None:
+        sub = self.switch_store("cal_fpack")
+        # 1. Health probe (GET + POST)
+        h1 = self.api_get("/api/health")
+        self.assertEqual(h1["status"], "ok")
+        self.assertEqual(h1["interface"], "calendar.fpack/1")
+        h2 = self.api_post("/api/fp/v1/health", {})
+        self.assertEqual(h2["interface"], "calendar.fpack/1")
+
+        # 2. Fail-closed deny-all when fp-policy.json is absent
+        denied = self.api_post(
+            "/api/fp/v1/query-range",
+            {
+                "cred": "secret-todo",
+                "interface_version": "calendar.fpack/1",
+                "scope": "calendar:agenda",
+                "from_date": "2026-12-01",
+                "to_date": "2026-12-31",
+            },
+        )
+        self.assertFalse(denied["ok"])
+        self.assertEqual(denied["err_code"], "permission_denied")
+
+        # 3. Provision policy file for auto-todo consumer
+        policy = {
+            "entries": [
+                {
+                    "cred": "secret-todo",
+                    "principal": "auto-todo",
+                    "app_id": "013-todo",
+                    "operations": ["query_range", "quick_create", "get", "receipt"],
+                    "scopes": ["calendar:agenda", "calendar:read", "calendar:write"],
+                }
+            ]
+        }
+        (sub / "fp-policy.json").write_text(json.dumps(policy), encoding="utf-8")
+
+        # Wrong interface version rejected
+        bad_ver = self.api_post(
+            "/api/fp/v1/query-range",
+            {
+                "cred": "secret-todo",
+                "interface_version": "calendar.fpack/99",
+                "scope": "calendar:agenda",
+                "from_date": "2026-12-01",
+                "to_date": "2026-12-31",
+            },
+        )
+        self.assertFalse(bad_ver["ok"])
+        self.assertEqual(bad_ver["err_code"], "unsupported_version")
+
+        # 4. Idempotent quick-create + replay + conflict
+        qc1 = self.api_post(
+            "/api/fp/v1/quick-create",
+            {
+                "cred": "secret-todo",
+                "interface_version": "calendar.fpack/1",
+                "attempt_id": "att-1",
+                "operation_id": "op-todo-1",
+                "scope": "calendar:agenda",
+                "date": "2026-12-25",
+                "title": "聚焦实现 AutoTodo 日历视图",
+                "start_time": "14:00",
+                "end_time": "16:00",
+                "category": "focus",
+                "notes": "From AutoTodo #12",
+            },
+        )
+        self.assertTrue(qc1["ok"], qc1)
+        self.assertFalse(qc1["replayed"])
+        self.assertEqual(qc1["event"]["title"], "聚焦实现 AutoTodo 日历视图")
+        self.assertEqual(qc1["event"]["start"], "2026-12-25 14:00")
+        self.assertEqual(qc1["event"]["end"], "2026-12-25 16:00")
+        self.assertEqual(qc1["receipt"]["status"], "committed")
+        ev_id = qc1["event"]["id"]
+
+        # Exact replay returns replayed=True without creating duplicate
+        qc2 = self.api_post(
+            "/api/fp/v1/quick-create",
+            {
+                "cred": "secret-todo",
+                "interface_version": "calendar.fpack/1",
+                "attempt_id": "att-2",
+                "operation_id": "op-todo-1",
+                "scope": "calendar:agenda",
+                "date": "2026-12-25",
+                "title": "聚焦实现 AutoTodo 日历视图",
+                "start_time": "14:00",
+                "end_time": "16:00",
+                "category": "focus",
+                "notes": "From AutoTodo #12",
+            },
+        )
+        self.assertTrue(qc2["ok"], qc2)
+        self.assertTrue(qc2["replayed"])
+        self.assertEqual(qc2["event"]["id"], ev_id)
+
+        # Same operation_id with different payload -> operation_conflict
+        qc_conf = self.api_post(
+            "/api/fp/v1/quick-create",
+            {
+                "cred": "secret-todo",
+                "interface_version": "calendar.fpack/1",
+                "attempt_id": "att-3",
+                "operation_id": "op-todo-1",
+                "scope": "calendar:agenda",
+                "date": "2026-12-25",
+                "title": "不同标题",
+                "start_time": "14:00",
+                "end_time": "16:00",
+                "category": "focus",
+                "notes": "",
+            },
+        )
+        self.assertFalse(qc_conf["ok"])
+        self.assertEqual(qc_conf["err_code"], "operation_conflict")
+
+        # 5. query-range, get, receipt
+        qr = self.api_post(
+            "/api/fp/v1/query-range",
+            {
+                "cred": "secret-todo",
+                "interface_version": "calendar.fpack/1",
+                "scope": "calendar:agenda",
+                "from_date": "2026-12-25",
+                "to_date": "2026-12-25",
+            },
+        )
+        self.assertTrue(qr["ok"], qr)
+        self.assertEqual(len(qr["events"]), 1)
+        self.assertEqual(qr["events"][0]["id"], ev_id)
+
+        got = self.api_post(
+            "/api/fp/v1/get",
+            {
+                "cred": "secret-todo",
+                "interface_version": "calendar.fpack/1",
+                "scope": "calendar:agenda",
+                "event_id": ev_id,
+            },
+        )
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(got["event"]["id"], ev_id)
+
+        rec = self.api_post(
+            "/api/fp/v1/receipt",
+            {
+                "cred": "secret-todo",
+                "interface_version": "calendar.fpack/1",
+                "operation_id": "op-todo-1",
+            },
+        )
+        self.assertTrue(rec["ok"], rec)
+        self.assertEqual(rec["receipt"]["status"], "committed")
+        self.assertEqual(rec["receipt"]["event_id"], ev_id)
+
+    def test_06_lunar_almanac_holidays_and_lunar_yearly_recurrence(self) -> None:
+        d_root = self.switch_store("lunar_v020")
+
+        # 1. Authoritative lunar dates, leap month, solar terms, and Chinese Almanac
+        l_chuxi = self.api_get("/api/v1/lunar", {"date": "2026-02-16"})
+        self.assertTrue(l_chuxi["ok"], l_chuxi)
+        self.assertEqual((l_chuxi["lunar_year"], l_chuxi["lunar_month"], l_chuxi["lunar_day"]), (2025, 12, 29))
+        self.assertFalse(l_chuxi["is_leap_month"])
+        self.assertEqual(l_chuxi["holiday_kind"], "rest")
+
+        l_cny = self.api_get("/api/v1/lunar", {"date": "2026-02-17"})
+        self.assertTrue(l_cny["ok"], l_cny)
+        self.assertEqual((l_cny["lunar_year"], l_cny["lunar_month"], l_cny["lunar_day"]), (2026, 1, 1))
+        self.assertEqual(l_cny["lunar_month_zh"], "正月")
+        self.assertEqual(l_cny["lunar_day_zh"], "初一")
+        self.assertIn("丙午", l_cny["lunar_full"])
+        self.assertEqual(l_cny["holiday_kind"], "rest")
+
+        l_leap = self.api_get("/api/v1/lunar", {"date": "2025-07-25"})
+        self.assertTrue(l_leap["ok"], l_leap)
+        self.assertEqual((l_leap["lunar_year"], l_leap["lunar_month"], l_leap["lunar_day"]), (2025, 6, 1))
+        self.assertTrue(l_leap["is_leap_month"])
+        self.assertEqual(l_leap["lunar_month_zh"], "闰六月")
+
+        l_solstice = self.api_get("/api/v1/lunar", {"date": "2026-12-22"})
+        self.assertTrue(l_solstice["ok"], l_solstice)
+        self.assertEqual(l_solstice["solar_term"], "冬至")
+
+        l_today = self.api_get("/api/v1/lunar", {"date": "2026-12-26"})
+        self.assertTrue(l_today["ok"], l_today)
+        self.assertEqual((l_today["lunar_year"], l_today["lunar_month"], l_today["lunar_day"]), (2026, 11, 18))
+        self.assertIn("甲戌日", l_today["gz_line"])
+        self.assertTrue(l_today["nayin"])
+        self.assertTrue(l_today["jianchu"])
+        self.assertTrue(l_today["yi"])
+        self.assertTrue(l_today["ji"])
+        self.assertTrue(l_today["chongsha"])
+        self.assertTrue(l_today["jishen"])
+        self.assertTrue(l_today["pengzu"])
+        self.assertEqual(len(l_today["shichen"].split()), 12)
+
+        l_bad = self.api_get("/api/v1/lunar", {"date": "not-a-date"})
+        self.assertFalse(l_bad["ok"])
+        self.assertEqual(l_bad["err_code"], "invalid_date")
+
+        # 2. Statutory holidays built-in + override hot-reload + corrupt fail-closed fallback
+        h_bi = self.api_get("/api/v1/holidays", {"year": "2026"})
+        self.assertTrue(h_bi["ok"], h_bi)
+        self.assertEqual(h_bi["source"], "builtin")
+        self.assertIn("20260217:R:春节", h_bi["rules"])
+        self.assertIn("20260214:W:春节调休", h_bi["rules"])
+
+        h_dir = d_root / "holidays"
+        h_dir.mkdir(parents=True, exist_ok=True)
+        (h_dir / "cn-2026.json").write_text(
+            json.dumps({
+                "year": 2026,
+                "days": [
+                    {"date": "2026-08-08", "kind": "rest", "name": "公司年假"},
+                    {"date": "2026-08-09", "kind": "work", "name": "调休班"},
+                ],
+            }),
+            encoding="utf-8",
+        )
+        h_ov = self.api_get("/api/v1/holidays", {"year": "2026"})
+        self.assertTrue(h_ov["ok"], h_ov)
+        self.assertEqual(h_ov["source"], "override")
+        self.assertIn("20260808:R:公司年假", h_ov["rules"])
+        self.assertIn("20260809:W:调休班", h_ov["rules"])
+
+        (h_dir / "cn-2026.json").write_text("{corrupt json", encoding="utf-8")
+        h_fb = self.api_get("/api/v1/holidays", {"year": "2026"})
+        self.assertTrue(h_fb["ok"], h_fb)
+        self.assertEqual(h_fb["source"], "builtin_fallback")
+        self.assertIn("20260217:R:春节", h_fb["rules"])
+
+        # 3. Lunar yearly recurrence (different Gregorian dates each year + small-month 30→29 clamping)
+        cr1 = self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "农历新年团圆饭",
+                "start": "2025-01-29 18:00",
+                "end": "2025-01-29 21:00",
+                "notes": "每年正月初一",
+                "all_day": False,
+                "category": "personal",
+                "location": "老家",
+                "recurrence": "lunar_yearly",
+                "recurrence_until": "2027-12-31",
+                "reminder_min": 60,
+            },
+        )
+        self.assertTrue(cr1["ok"], cr1)
+        # Small-month clamping: 2024-02-09 is 2023 腊月三十 (30 days); 2024 & 2025 腊月 have only 29 days!
+        cr2 = self.api_post(
+            "/api/v1/events/create-rich",
+            {
+                "title": "除夕守岁",
+                "start": "2024-02-09 20:00",
+                "end": "2024-02-09 23:30",
+                "notes": "大月三十在腊月小自动夹紧至廿九",
+                "all_day": False,
+                "category": "important",
+                "location": "",
+                "recurrence": "lunar_yearly",
+                "recurrence_until": "2026-12-31",
+                "reminder_min": -1,
+            },
+        )
+        self.assertTrue(cr2["ok"], cr2)
+
+        q_cny = self.api_get("/api/v1/events", {"from_date": "2025-01-01", "to_date": "2027-12-31"})
+        self.assertTrue(q_cny["ok"], q_cny)
+        cny_dates = sorted(e["start"][:10] for e in q_cny["events"] if e["title"] == "农历新年团圆饭")
+        self.assertEqual(cny_dates, ["2025-01-29", "2026-02-17", "2027-02-06"])
+
+        q_chuxi = self.api_get("/api/v1/events", {"from_date": "2024-01-01", "to_date": "2026-12-31"})
+        chuxi_dates = sorted(e["start"][:10] for e in q_chuxi["events"] if e["title"] == "除夕守岁")
+        self.assertEqual(chuxi_dates, ["2024-02-09", "2025-01-28", "2026-02-16"])
+
+        # ICS export & import preserves lunar_yearly
+        ics_exp = self.api_get("/api/v1/export/ics")
+        self.assertTrue(ics_exp["ok"], ics_exp)
+        self.assertIn("X-AUTO-RECURRENCE:LUNAR-YEARLY", ics_exp["ics"])
+        self.switch_store("lunar_ics_dst")
+        ics_imp = self.api_post("/api/v1/import/ics", {"ics_text": ics_exp["ics"]})
+        self.assertTrue(ics_imp["ok"], ics_imp)
+        self.assertEqual(ics_imp["imported"], 2)
+        q_imp = self.api_get("/api/v1/events", {"from_date": "2026-02-01", "to_date": "2026-02-28"})
+        imp_dates = sorted(e["start"][:10] for e in q_imp["events"])
+        self.assertEqual(imp_dates, ["2026-02-16", "2026-02-17"])
+
+        # 4. Preferences v2 persistence + legacy prefs_save preservation
+        pf_def = self.api_get("/api/v1/preferences")
+        self.assertTrue(pf_def["show_lunar"])
+        self.assertTrue(pf_def["show_holidays_cn"])
+        self.assertFalse(pf_def["show_almanac"])
+
+        pf_v2 = self.api_post(
+            "/api/v1/preferences/v2",
+            {
+                "week_start": "mon",
+                "default_view": "month",
+                "show_week_numbers": False,
+                "dark_mode": True,
+                "accent_color": "indigo",
+                "show_lunar": True,
+                "show_holidays_cn": False,
+                "show_almanac": True,
+            },
+        )
+        self.assertTrue(pf_v2["ok"], pf_v2)
+        self.assertTrue(pf_v2["show_almanac"])
+        self.assertFalse(pf_v2["show_holidays_cn"])
+
+        # Legacy 5-field POST /api/v1/preferences must preserve show_almanac & show_holidays_cn!
+        pf_leg = self.api_post(
+            "/api/v1/preferences",
+            {
+                "week_start": "sun",
+                "default_view": "week",
+                "show_week_numbers": True,
+                "dark_mode": True,
+                "accent_color": "sage",
+            },
+        )
+        self.assertTrue(pf_leg["ok"], pf_leg)
+        self.assertTrue(pf_leg["show_almanac"])
+        self.assertFalse(pf_leg["show_holidays_cn"])
+
 
 if __name__ == "__main__":
     unittest.main()
