@@ -1,0 +1,11 @@
+[package]
+name = "auto-calendar"
+version = "0.5.1"
+edition = "2021"
+description = "Self-contained portable launcher for AutoCalendar v0.5.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1
