@@ -11,16 +11,28 @@ AutoOS 的日常可用桌面日历应用与通用日历组件包（`calendarfp 0
 - **日常偏好与 `.ics` 互通**：后端持久化周一/周日起始、默认视图、周数显示、深浅模式与强调色；支持标准 RFC 5545 iCalendar `.ics` 导出与导入（受 v2 恢复身份只读保全约束）。
 - **通用日历组件包 (`calendarfp 0.1.0`)**：位于 `src/front/components/`，纯 props/回调驱动、零 store/网络耦合，导出 `MiniCalendarWidget` 与 `FpCalendarAgendaPanel`，可供 AutoCalendar 自身、AutoOS 桌面壳、AutoNotes、AutoTodo 复用。
 
+## Windows 与 Linux 原生桌面发布
+
+在目标平台安装 Rust、Python 3、Auto CLI 和 AutoUI 工具。仓库所在的工作区还需有同版本的 auto-lang、auto-ui、auto-todo 和 assets。Windows 使用 MSVC、Windows SDK 和 Pillow 将官方日历图标嵌入 EXE。可通过 AUTOSTACK_ROOT 指定工作区根目录。
+
+```sh
+node scripts/build-portable-inputs.mjs
+```
+
+默认产物是 `target/native/auto-calendar.exe` 或 `target/native/auto-calendar`。构建时把 AutoUI 视图、主题和日程数据库编入同一进程，在临时数据目录运行 `--self-check`，验证闰日、五种视图、事件增删改与重新读取。构建目录中的其余文件只供编译使用。
+
+通过 `scripts/package-portable.mjs` 传入 `--output-dir`、`--commit`、`--tag` 交给 AutoPacs。它校验版本并再次运行自检，仅将原生可执行文件放入应用包。可以用 `--binary` 指定自定义构建路径。旧的浏览器启动器和 Vue 产物均不用于桌面发布。
+
 ## 运行与开发
 
 安装对应版本的 `auto` / `auto-ui-tool` CLI 后，从本仓根执行：
 
 ```sh
-auto run        # Vue（后端 17821 + 前端 17820）
+auto run -r vue # Vue（后端 17821 + 前端 17820）
 auto run -r vm  # VM 原生窗口（同一 Rust 后端 17821）
 ```
 
-- 后端端口 `17821`、前端 `17820`（`pac.at`）。启动前端口必须空闲：`python3 tests/free_ports.py --check` 只查不杀。
+- 以下端口只供分离开发模式使用。后端端口 `17821`、前端 `17820`（`pac.at`）。启动前端口必须空闲：`python3 tests/free_ports.py --check` 只查不杀。
 - 用户数据根：`AUTO_CALENDAR_DATA` 覆盖，缺省 `%APPDATA%/auto-calendar`（Linux 为 `$XDG_DATA_HOME/auto-calendar` 或 `~/.local/share/auto-calendar`）。
 - 测试可控时钟：`AUTO_CALENDAR_TEST_MODE=1` + `AUTO_CALENDAR_FAKE_DATE` / `AUTO_CALENDAR_FAKE_TIME` / `AUTO_CALENDAR_FAKE_OFFSET_MIN`。
 

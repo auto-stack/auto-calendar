@@ -1,9 +1,10 @@
 name: "calendar"
-version: "0.5.1"
+version: "0.5.2"
 description: "Local-first calendar, Chinese lunar/almanac, time-hub, and ICS subscription workbench"
 scene: "ui"
-render: "vue"
+render: "rust"
 icon: "calendar"
+window: "1280x800"
 title: "AutoCalendar"
 title_zh: "AutoCalendar 日历"
 category: "productivity"
@@ -35,6 +36,6 @@ pacs {
     title: "AutoCalendar"
     repository: "https://github.com/auto-stack/auto-calendar"
     delivery: "user-zip"
-    release_notes: "AutoCalendar v0.5.1（双端独立便携包首发）：包含离线农历/节气/法定节假日/黄历、年度热力图、重复日程 EXDATE 跳过与拆分、提醒引擎、时间中枢协议、远程 ICS 订阅与离线 IANA 时区/DST 引擎，新增零依赖跨平台便携启动器。"
+    release_notes: "AutoCalendar v0.5.2 原生桌面版。AutoUI 日历界面、官方主题与本地日程服务集成到同一可执行文件，直接启动，无需浏览器。保留离线农历与黄历、重复日程、提醒、ICS 订阅和时区引擎。"
     keywords: ["calendar", "lunar", "schedule", "ics", "timezone", "日历", "农历"]
 }

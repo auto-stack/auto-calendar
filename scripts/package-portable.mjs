@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Cross-platform portable packager for AutoCalendar via AutoPacs.
 
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -10,51 +11,6 @@ import { parseArgs } from "node:util";
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const defaultOs = process.platform === "win32" ? "windows" : "linux";
 const defaultArch = process.arch === "arm64" ? "aarch64" : process.arch === "x64" ? "x86_64" : process.arch;
-
-function copyTreeNoSymlinks(srcDir, dstDir) {
-  if (!existsSync(srcDir)) throw new Error(`missing directory: ${srcDir}`);
-  mkdirSync(dstDir, { recursive: true });
-  for (const name of readdirSync(srcDir)) {
-    const src = join(srcDir, name);
-    const dst = join(dstDir, name);
-    const stat = lstatSync(src);
-    if (stat.isSymbolicLink()) {
-      throw new Error(`symlink is not allowed in bundle input: ${src}`);
-    }
-    if (stat.isDirectory()) {
-      copyTreeNoSymlinks(src, dst);
-    } else if (stat.isFile()) {
-      cpSync(src, dst);
-    }
-  }
-}
-
-function findBackendBinary(osName) {
-  const ext = osName === "windows" ? ".exe" : "";
-  const candidates = [
-    join(repoRoot, "rust-workspace", "target", "release"),
-    join(repoRoot, "rust-workspace", "target", "debug"),
-  ];
-  for (const dir of candidates) {
-    if (!existsSync(dir)) continue;
-    for (const name of readdirSync(dir)) {
-      if (name.startsWith("auto-calendar-") && name.endsWith(`-back${ext}`) && !name.endsWith(".d")) {
-        const full = join(dir, name);
-        if (lstatSync(full).isFile()) return full;
-      }
-    }
-  }
-  throw new Error(`cannot find compiled auto-calendar-*-back${ext} under rust-workspace/target/{release,debug}`);
-}
-
-function findLauncherBinary(osName) {
-  const ext = osName === "windows" ? ".exe" : "";
-  const rel = join(repoRoot, "launcher", "target", "release", `auto-calendar${ext}`);
-  if (existsSync(rel)) return rel;
-  const dbg = join(repoRoot, "launcher", "target", "debug", `auto-calendar${ext}`);
-  if (existsSync(dbg)) return dbg;
-  throw new Error(`cannot find compiled launcher binary auto-calendar${ext} under launcher/target/{release,debug}`);
-}
 
 async function main() {
   const { values } = parseArgs({
@@ -65,9 +21,7 @@ async function main() {
       version: { type: "string" },
       os: { type: "string" },
       arch: { type: "string" },
-      launcher: { type: "string" },
-      backend: { type: "string" },
-      "web-dist": { type: "string" },
+      binary: { type: "string" },
       packager: { type: "string" },
       "pacs-root": { type: "string" },
       products: { type: "string" },
@@ -91,32 +45,22 @@ async function main() {
   const { packagePayload, verifyPayload } = await import(pathToFileURL(join(pacsRoot, "scripts", "package-payload.mjs")).href);
 
   const ext = osName === "windows" ? ".exe" : "";
-  const launcherBin = resolve(values.launcher || findLauncherBinary(osName));
-  const backendBin = resolve(values.backend || findBackendBinary(osName));
-  const webDistDir = resolve(values["web-dist"] || join(repoRoot, "gen", "front", "vue", "dist"));
-  if (!existsSync(join(webDistDir, "index.html"))) {
-    throw new Error(`missing built Vue production bundle: ${join(webDistDir, "index.html")} (run vite build first)`);
-  }
+  const binary = resolve(values.binary || join(repoRoot, "target", "native", "auto-calendar" + ext));
+  if (osName !== defaultOs || arch !== defaultArch) throw new Error("Package the native executable on the target platform");
+  if (!lstatSync(binary).isFile()) throw new Error("Expected a regular native executable");
+  const pac = join(repoRoot, "pac.at");
+  const version = /^version:\s*"([^"]+)"/mu.exec(readFileSync(pac, "utf8"))?.[1];
+  if (!version || (values.version && values.version !== version)) throw new Error("Version mismatch with pac.at");
+  const run = flag => execFileSync(binary, [flag], { encoding: "utf8", timeout: 10000, windowsHide: true }).trim();
+  if (run("--version") !== "AutoCalendar " + version) throw new Error("Native binary version mismatch");
+  if (!run("--self-check").startsWith("PASS AutoCalendar native UI")) throw new Error("Native self-check failed");
 
   const stage = mkdtempSync(join(tmpdir(), "auto-calendar-pkg-"));
   try {
     const inputDir = join(stage, "input");
     mkdirSync(inputDir, { recursive: true });
 
-    const pacRaw = readFileSync(join(repoRoot, "pac.at"), "utf8");
-    const verMatch = /version:\s*"([^"]+)"/u.exec(pacRaw);
-    const effectiveVersion = values.version || verMatch?.[1] || "0.5.1";
-    const effectivePac = join(stage, "pac.at");
-    writeFileSync(
-      effectivePac,
-      pacRaw.replace(/version:\s*"[^"]+"/u, `version: "${effectiveVersion}"`),
-      "utf8",
-    );
-
-    cpSync(launcherBin, join(inputDir, `auto-calendar${ext}`));
-    cpSync(backendBin, join(inputDir, `auto-calendar-back${ext}`));
-    copyTreeNoSymlinks(webDistDir, join(inputDir, "web"));
-    cpSync(effectivePac, join(inputDir, "pac.at"));
+    cpSync(binary, join(inputDir, "auto-calendar" + ext));
 
     const packager = values.packager || process.env.PACS_PACKAGER;
     const products = values.products || join(pacsRoot, "catalog", "products.at");
@@ -124,7 +68,7 @@ async function main() {
 
     const res = packagePayload({
       inputDir,
-      pac: effectivePac,
+      pac,
       outputDir,
       emitFilemap: true,
       patchFromDir: values["patch-from-dir"],
@@ -141,7 +85,7 @@ async function main() {
 
     const absOut = resolve(outputDir);
     const verified = verifyPayload({
-      pac: effectivePac,
+      pac,
       outputDir: absOut,
       os: osName,
       arch,
