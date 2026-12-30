@@ -8,7 +8,7 @@
 //   - API calls stay INLINE in handlers so the Vue generator marks them async.
 
 use back.api: now, events_list, event_create, event_update, event_delete, event_create_rich, event_update_rich, event_create_hub, event_update_hub, event_set_status, event_skip_occurrence, event_detach_occurrence, event_reschedule, events_search, events_by_ref, layers_list, time_audit, year_summary, reminders_due, reminder_dismiss, subscriptions_list, subscription_add, subscription_delete, subscription_sync, store_compact, prefs_get, prefs_save, prefs_save_v2, holidays_year, export_ics, import_ics, cal_wi_day, cal_wi_create, cal_wi_set_done, cal_wi_reschedule, CalEvent, CalDueReminder, CalSubscription, CalWorkItemView
-use workitemsfp.fp_schedule_tasks_panel: FpScheduleTaskRow
+use todo_brick.schedule_tasks_panel: ScheduleTaskRow
 
 fn cal_parse_digits(s str, start int, count int) int {
     let digits = "0123456789"
@@ -216,8 +216,8 @@ fn cal_refs_json_to_text(rj str) str {
     return out
 }
 
-fn map_wi_rows(items List<CalWorkItemView>) List<FpScheduleTaskRow> {
-    var out []FpScheduleTaskRow = []
+fn map_wi_rows(items List<CalWorkItemView>) List<ScheduleTaskRow> {
+    var out []ScheduleTaskRow = []
     var i = 0
     while i < items.len() {
         let it = items[i]
@@ -237,7 +237,7 @@ fn map_wi_rows(items List<CalWorkItemView>) List<FpScheduleTaskRow> {
         } else if it.recurrence == "monthly" {
             rec_label = "每月"
         }
-        out.push(FpScheduleTaskRow {
+        out.push(ScheduleTaskRow {
             id: it.id,
             id_label: f"#${it.id}",
             title: it.title,
@@ -281,7 +281,7 @@ store CalendarStore {
         var dark_mode bool = false
         var accent_color str = "indigo"
         var show_settings bool = false
-        var wi_tasks []FpScheduleTaskRow = []
+        var wi_tasks []ScheduleTaskRow = []
         var wi_draft_title str = ""
         var wi_loading bool = false
         var wi_error str = ""

@@ -22,7 +22,9 @@ dep themes {
     path: "vendor/themes"
 }
 
-dep workitemsfp {
+# ACS-15 `todo-brick`（原 `workitemsfp`；包清单 `todo-brick`，线缆协议
+# `work-items.fpack/1` 永久兼容）。
+dep todo_brick {
     path: "../auto-todo/src/front/components"
 }
 

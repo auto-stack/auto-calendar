@@ -2,11 +2,11 @@
 //
 // 布局：全屏三栏 AutoOS 桌面工作台（左侧迷你月历 + 日历分类筛选 / 中央顶栏 +
 // 月·周·日·日程四视图画布 / 右侧选中日检查器 + 富事件编辑器 + AutoTodo 行动项）。
-// 复用自有 calendarfp 通用组件包（MiniCalendarWidget）与 workitemsfp（FpScheduleTasksPanel）。
+// 复用自有 calendarfp 通用组件包（MiniCalendarWidget）与 todo-brick（ScheduleTasksPanel）。
 
 use calendar_store: CalendarStore
 use calendar_util: build_mini_grid, build_month_grid, build_week_columns, build_year_months, build_due_banner, build_display_events, weekdays_header, weekdays_long_header, period_title, selected_lunar_text, selected_almanac, has_external_layers, fmt_hours_min
-use workitemsfp.fp_schedule_tasks_panel: FpScheduleTasksPanel, FpScheduleTaskRow
+use todo_brick.schedule_tasks_panel: ScheduleTasksPanel, ScheduleTaskRow
 // PLAN-056 T-02：官方主题包主题名导入（031 合同消费面）
 use themes.themes: Auto
 use stylekit.styles: caption_text
@@ -1676,8 +1676,8 @@ widget App {
                             }
                         }
 
-                        // Embedded AutoTodo WorkItems FeaturePack (TODO-009 fail-closed isolated)
-                        FpScheduleTasksPanel (
+                        // Embedded AutoTodo Todo Brick (ACS-15 `todo-brick`, TODO-009 fail-closed isolated)
+                        ScheduleTasksPanel (
                             date_label: .store.selected_date,
                             draft_title: .store.wi_draft_title,
                             tasks: .store.wi_tasks,
